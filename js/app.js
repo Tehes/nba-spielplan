@@ -992,6 +992,26 @@ function resetCupBracket() {
 	cupHeadlineEl.classList.add("hidden");
 }
 
+function createCupAdvancementNode(series, extraClass, previousGames) {
+	if (!series) {
+		return createMatchupNode(series, extraClass);
+	}
+
+	const [firstWinner, secondWinner] = previousGames.map((game) =>
+		Number(game?.nextGameStatus) === 3 ? game.seriesWinner : 0
+	);
+	const { displayTopTeam, displayBottomTeam } = series;
+	// Use feeder order to break ties when the feed lists a winner in both rows.
+	const duplicateTeam = displayTopTeam === displayBottomTeam;
+	const showTop = displayTopTeam === firstWinner || (!duplicateTeam && displayTopTeam === secondWinner);
+	const showBottom = displayBottomTeam === secondWinner || (!duplicateTeam && displayBottomTeam === firstWinner);
+	return createMatchupNode({
+		...series,
+		displayTopTeam: showTop ? displayTopTeam : 0,
+		displayBottomTeam: showBottom ? displayBottomTeam : 0,
+	}, extraClass);
+}
+
 function updateCupBracket() {
 	const series = istBracket?.bracket?.istBracketSeries || [];
 	if (!series.length) {
@@ -1024,9 +1044,8 @@ function updateCupBracket() {
 		.filter((s) => s.seriesConference === "West")
 		.sort((a, b) => a.displayOrderNumber - b.displayOrderNumber);
 
-	const sortedSemis = semifinals.sort((a, b) => a.displayOrderNumber - b.displayOrderNumber);
-	const westSemiSeries = sortedSemis[0] || null;
-	const eastSemiSeries = sortedSemis[1] || null;
+	const westSemiSeries = semifinals.find((s) => s.seriesConference === "West");
+	const eastSemiSeries = semifinals.find((s) => s.seriesConference === "East");
 
 	// empty the cup bracket first
 	cupWestEl.replaceChildren();
@@ -1040,7 +1059,7 @@ function updateCupBracket() {
 	// West Column: Quarterfinal – Semifinal – Quarterfinal
 	const westTopQuarter = createMatchupNode(westQuarters[0]);
 	const westBottomQuarter = createMatchupNode(westQuarters[1]);
-	const westSemiNode = createMatchupNode(westSemiSeries, "west-semifinal");
+	const westSemiNode = createCupAdvancementNode(westSemiSeries, "west-semifinal", westQuarters);
 	cupWestEl.appendChild(westTopQuarter);
 	cupWestEl.appendChild(westSemiNode);
 	cupWestEl.appendChild(westBottomQuarter);
@@ -1048,13 +1067,13 @@ function updateCupBracket() {
 	// East Column: Quarterfinal – Semifinal – Quarterfinal
 	const eastTopQuarter = createMatchupNode(eastQuarters[0]);
 	const eastBottomQuarter = createMatchupNode(eastQuarters[1]);
-	const eastSemiNode = createMatchupNode(eastSemiSeries, "east-semifinal");
+	const eastSemiNode = createCupAdvancementNode(eastSemiSeries, "east-semifinal", eastQuarters);
 	cupEastEl.appendChild(eastTopQuarter);
 	cupEastEl.appendChild(eastSemiNode);
 	cupEastEl.appendChild(eastBottomQuarter);
 
 	// Final in the middle
-	const finalNode = createMatchupNode(finalSeries, "final");
+	const finalNode = createCupAdvancementNode(finalSeries, "final", [westSemiSeries, eastSemiSeries]);
 	cupFinalEl.appendChild(finalNode);
 }
 
