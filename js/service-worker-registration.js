@@ -5,7 +5,7 @@
  -------------------------------------------------------------------------------------------------- */
 export const SERVICE_WORKER_CONFIG = {
 	useServiceWorker: true,
-	serviceWorkerVersion: "2026-12-05-v1",
+	serviceWorkerVersion: "2026-12-06-v1",
 	autoReloadOnUpdate: true,
 };
 
@@ -76,7 +76,9 @@ async function registerServiceWorker(serviceWorkerVersion, projectSlug) {
 		);
 
 		// check for updates immediately
-		registration.update();
+		registration.update().catch((error) => {
+			console.log("Service Worker update check failed:", error);
+		});
 
 		console.log(
 			`Service Worker registered for project "${projectSlug}" with scope:`,
