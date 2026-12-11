@@ -4,6 +4,11 @@
     "description": "Der Spielplan zeigt NBA- und WNBA-Spiele mit Tip-off-Zeiten in deiner Zeitzone, Live-Ergebnissen und einem Prime-Time-Filter.",
     "icons": [
         {
+            "src": "icons/favicon.svg",
+            "type": "image/svg+xml",
+            "sizes": "any"
+        },
+        {
             "src": "icons/180x180.png",
             "type": "image/png",
             "sizes": "180x180"

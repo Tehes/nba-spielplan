@@ -4,6 +4,11 @@
     "description": "See NBA and WNBA games with tip-off times in your time zone, live scores, and a prime-time filter.",
     "icons": [
         {
+            "src": "icons/favicon.svg",
+            "type": "image/svg+xml",
+            "sizes": "any"
+        },
+        {
             "src": "icons/180x180.png",
             "type": "image/png",
             "sizes": "180x180"
