@@ -1,6 +1,7 @@
 {
     "short_name": "NBA Schedule",
     "name": "NBA Schedule",
+    "description": "See NBA and WNBA games with tip-off times in your time zone, live scores, and a prime-time filter.",
     "icons": [
         {
             "src": "icons/180x180.png",
