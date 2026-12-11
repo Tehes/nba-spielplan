@@ -9,7 +9,6 @@
         }
     ],
     "start_url": "./",
-    "id": "/index.html",
     "background_color": "#eee",
     "display": "standalone",
     "theme_color": "#eee"
