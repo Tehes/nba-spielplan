@@ -8,8 +8,7 @@
             "sizes": "180x180"
         }
     ],
-    "start_url": "./?lang=en",
-    "id": "/index.html?lang=en",
+    "start_url": "index.html?lang=en",
     "background_color": "#eee",
     "display": "standalone",
     "theme_color": "#eee"
