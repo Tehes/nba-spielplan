@@ -5,6 +5,7 @@ import {
 	getLiveLabel,
 	LEAGUES,
 	LOCALES,
+	MANIFEST_BY_LANGUAGE,
 	messages,
 	MODE_STORAGE_KEY,
 	MODES,
@@ -63,6 +64,8 @@ const retryButton = document.querySelector("#game-retry");
 const shareButton = document.querySelector("#game-share");
 const scheduleLink = document.querySelector("#schedule-link");
 const modePicker = document.querySelector("#mode-picker");
+const manifestLink = document.querySelector("#app-manifest");
+const appleAppTitle = document.querySelector("meta[data-i18n-content=appName]");
 const madeShotsCheckbox = document.querySelector("#playbyplay-panel input");
 const tabs = document.querySelectorAll("#game-details .tab");
 const periodsHeading = document.querySelector("#periods-heading");
@@ -560,8 +563,12 @@ function renderRating() {
 }
 
 function applyMode() {
-	document.documentElement.lang = MODES[mode].language;
+	const { language } = MODES[mode];
+	document.documentElement.lang = language;
 	modePicker.value = mode;
+	manifestLink.setAttribute("href", MANIFEST_BY_LANGUAGE[language]);
+	appleAppTitle.content = t("appName");
+
 	document.querySelectorAll("[data-i18n]").forEach((element) => {
 		element.textContent = t(element.dataset.i18n);
 	});
