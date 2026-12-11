@@ -9,7 +9,7 @@
             "sizes": "180x180"
         }
     ],
-    "start_url": "./?lang=en",
+    "start_url": "./?mode=en",
     "background_color": "#eee",
     "display": "standalone",
     "theme_color": "#eee"
