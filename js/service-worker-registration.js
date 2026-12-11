@@ -5,7 +5,7 @@
  -------------------------------------------------------------------------------------------------- */
 export const SERVICE_WORKER_CONFIG = {
 	useServiceWorker: true,
-	serviceWorkerVersion: "2026-12-06-v1",
+	serviceWorkerVersion: "2026-12-11-v1",
 	autoReloadOnUpdate: true,
 };
 
