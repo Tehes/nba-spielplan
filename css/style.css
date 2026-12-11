@@ -214,12 +214,6 @@ h3 {
     margin: 10px 0 20px 0;
 }
 
-@media (display-mode: standalone) {
-    .top-menu {
-        margin-top: 32px;
-    }
-}
-
 .league-tabs,
 .game-page .game-details .tabs {
     display: flex;
@@ -1502,6 +1496,10 @@ MEDIA QUERIES
     footer img:hover {
         filter: invert(85%);
     }
+}
+
+@media (display-mode: standalone) {
+    /* Add app-specific styles for standalone mode as needed. */
 }
 
 @media (max-width: 1024px) {
