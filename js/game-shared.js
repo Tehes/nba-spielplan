@@ -72,12 +72,12 @@ export const messages = {
 		statsAfterTipoff: "Statistiken sind nach Spielbeginn verfügbar.",
 		noBoxscore: "Keine Boxscore-Daten verfügbar.",
 		postponed: "Verschoben",
-		documentTitle: "NBA-Spielplan – schnell, werbefrei, offlinefähig",
+		documentTitle: "NBA- und WNBA-Spielplan – schnell, werbefrei, offlinefähig",
 		metaDescription:
-			"Alle NBA-Spiele automatisch in deiner Zeitzone – mit Live-Scores und Prime-Time-Filter. Schnell, werbefrei, offline nutzbar. Einfach zum Homescreen hinzufügen und wie eine App starten.",
-		ogTitle: "NBA-Spielplan in deiner Zeitzone – schnell, werbefrei, offline nutzbar",
+			"Alle NBA- und WNBA-Spiele automatisch in deiner Zeitzone – mit Live-Scores und Prime-Time-Filter. Schnell, werbefrei, offline nutzbar. Einfach zum Homescreen hinzufügen und wie eine App starten.",
+		ogTitle: "NBA- und WNBA-Spielplan in deiner Zeitzone – schnell, werbefrei, offline nutzbar",
 		ogDescription:
-			"Alle NBA-Spiele automatisch in deiner Zeitzone – schnell, werbefrei und auch offline nutzbar. Einfach zum Homescreen hinzufügen und wie eine App starten.",
+			"Alle NBA- und WNBA-Spiele automatisch in deiner Zeitzone – schnell, werbefrei und auch offline nutzbar. Einfach zum Homescreen hinzufügen und wie eine App starten.",
 		seasonProgress: "Saisonfortschritt",
 		requestWarning: "Einige Daten konnten nicht aktualisiert werden. Bitte versuche es später erneut.",
 		todayHeadline: "Heute",
@@ -172,12 +172,12 @@ export const messages = {
 		statsAfterTipoff: "Stats will be available after tip-off.",
 		noBoxscore: "No boxscore data available.",
 		postponed: "Postponed",
-		documentTitle: "NBA Schedule – fast, ad-free, offline-ready",
+		documentTitle: "NBA and WNBA Schedule – fast, ad-free, offline-ready",
 		metaDescription:
-			"All NBA games automatically in your time zone with live scores and a prime-time filter. Fast, ad-free, offline-ready. Add it to your home screen and launch it like an app.",
-		ogTitle: "NBA schedule in your time zone – fast, ad-free, offline-ready",
+			"All NBA and WNBA games automatically in your time zone with live scores and a prime-time filter. Fast, ad-free, offline-ready. Add it to your home screen and launch it like an app.",
+		ogTitle: "NBA and WNBA schedule in your time zone – fast, ad-free, offline-ready",
 		ogDescription:
-			"All NBA games automatically in your time zone with live scores and a prime-time filter. Fast, ad-free, and available offline. Add it to your home screen and launch it like an app.",
+			"All NBA and WNBA games automatically in your time zone with live scores and a prime-time filter. Fast, ad-free, and available offline. Add it to your home screen and launch it like an app.",
 		seasonProgress: "Season Progress",
 		requestWarning: "Some data could not be updated. Please try again later.",
 		todayHeadline: "Today",

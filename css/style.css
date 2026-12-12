@@ -1235,6 +1235,8 @@ FOOTER
 */
 
 footer {
+    --icon-feedback-filter: invert(45%);
+
     width: 100vw;
     max-width: 100%;
     background-color: var(--progress-background);
@@ -1252,8 +1254,8 @@ footer img {
     filter: invert(65%);
 }
 
-footer img:hover {
-    filter: invert(45%);
+footer a:active img {
+    filter: var(--icon-feedback-filter);
 }
 
 /*
@@ -1493,8 +1495,14 @@ MEDIA QUERIES
 */
 
 @media (prefers-color-scheme: dark) {
-    footer img:hover {
-        filter: invert(85%);
+    footer {
+        --icon-feedback-filter: invert(85%);
+    }
+}
+
+@media (hover: hover) {
+    footer a:hover img {
+        filter: var(--icon-feedback-filter);
     }
 }
 
