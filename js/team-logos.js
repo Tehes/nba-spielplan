@@ -1,34 +1,26 @@
 import { getTeamColorPairs } from "./game-colors.js";
 import { LEAGUES } from "./game-shared.js";
 
-const TEAM_LOGOS = {
-	nba: {
-		UTA: {
-			dark: { file: "UTA-D.svg", background: 1 },
-		},
-		TOR: {
-			dark: { file: "TOR-D.svg", background: 1 },
-		},
-		HOU: {
-			light: { file: "HOU-L.svg", background: 0 },
-			dark: { file: "HOU-D.svg", background: 1 },
-		},
-	},
-	wnba: {
-		TOR: {
-			light: { file: "TOR-L.svg", background: 1 },
-			dark: { file: "TOR-D.svg", background: 0 },
-		},
-		PDX: {
-			light: { file: "PDX-L.svg", background: 1 },
-			dark: { file: "PDX-D.svg", background: 0 },
-		},
-	},
-};
+let teamsPromise;
 
-export function getTeamLogoSrc(code, leagueId = "nba", backgroundColor) {
+async function loadTeams() {
+	try {
+		const response = await fetch(new URL("../data/teams.json", import.meta.url));
+		if (!response.ok) {
+			throw new Error(`Team data returned status ${response.status}.`);
+		}
+		return await response.json();
+	} catch (error) {
+		console.warn("Team data unavailable, using default logos:", error);
+		return {};
+	}
+}
+
+export async function getTeamLogoSrc(code, leagueId = "nba", backgroundColor) {
+	teamsPromise ??= loadTeams();
+	const teamsByLeague = await teamsPromise;
 	const league = LEAGUES[leagueId];
-	const variants = TEAM_LOGOS[leagueId]?.[code];
+	const variants = teamsByLeague[leagueId]?.[code]?.logos;
 	if (!variants) {
 		return `${league.logoPath}/${code}.svg`;
 	}
@@ -40,8 +32,8 @@ export function getTeamLogoSrc(code, leagueId = "nba", backgroundColor) {
 	return `${league.logoPath}/${variant?.file ?? `${code}.svg`}`;
 }
 
-export function setTeamLogo(image, code, leagueId = "nba", backgroundColor) {
-	const src = getTeamLogoSrc(code, leagueId, backgroundColor);
+export async function setTeamLogo(image, code, leagueId = "nba", backgroundColor) {
+	const src = await getTeamLogoSrc(code, leagueId, backgroundColor);
 	if (image.getAttribute("src") === src) {
 		return;
 	}

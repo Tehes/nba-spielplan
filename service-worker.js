@@ -64,8 +64,40 @@ const ALLOWED_ORIGINS = new Set([
 	// add more if needed
 ]);
 
-self.addEventListener("install", () => {
-	self.skipWaiting();
+async function cacheTeamLogos() {
+	const teamsUrl = new URL("data/teams.json", self.registration.scope);
+	const response = await fetch(teamsUrl, { cache: "reload" });
+	if (!response.ok) {
+		throw new Error(`Team data returned status ${response.status}.`);
+	}
+	const leagues = await response.clone().json();
+	const cache = await caches.open(CACHE_NAME);
+	await cache.put(teamsUrl, response);
+
+	const paths = ["img/no-logo.svg"];
+	for (const [league, teams] of Object.entries(leagues)) {
+		const directory = `img/${league.toUpperCase()}`;
+		for (const [code, team] of Object.entries(teams)) {
+			paths.push(`${directory}/${code}.svg`);
+			for (const variant of Object.values(team.logos ?? {})) {
+				paths.push(`${directory}/${variant.file}`);
+			}
+		}
+	}
+
+	// A missing logo should not prevent the other logos or the worker from being installed.
+	await Promise.all(paths.map((path) => {
+		const request = new Request(new URL(path, self.registration.scope), { cache: "reload" });
+		return cache.add(request).catch((error) => console.warn("Could not cache team logo:", path, error));
+	}));
+}
+
+self.addEventListener("install", (event) => {
+	event.waitUntil(
+		cacheTeamLogos()
+			.catch((error) => console.warn("Could not precache team logos:", error))
+			.then(() => self.skipWaiting()),
+	);
 });
 
 self.addEventListener("message", (event) => {
