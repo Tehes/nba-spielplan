@@ -74,67 +74,11 @@ const TOP_EXCITEMENT_MAX_ITEMS = 10;
 const TOP_EXCITEMENT_MIN_AGE_MS = 6 * 60 * 60 * 1000;
 const TOP_EXCITEMENT_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 
-const TEAM_IDS_BY_LEAGUE = {
-	nba: {
-		ATL: 1610612737,
-		BOS: 1610612738,
-		BKN: 1610612751,
-		CHA: 1610612766,
-		CHI: 1610612741,
-		CLE: 1610612739,
-		DET: 1610612765,
-		IND: 1610612754,
-		MIA: 1610612748,
-		MIL: 1610612749,
-		NYK: 1610612752,
-		ORL: 1610612753,
-		PHI: 1610612755,
-		TOR: 1610612761,
-		WAS: 1610612764,
-		DAL: 1610612742,
-		DEN: 1610612743,
-		GSW: 1610612744,
-		HOU: 1610612745,
-		LAC: 1610612746,
-		LAL: 1610612747,
-		MEM: 1610612763,
-		MIN: 1610612750,
-		NOP: 1610612740,
-		OKC: 1610612760,
-		PHX: 1610612756,
-		POR: 1610612757,
-		SAC: 1610612758,
-		SAS: 1610612759,
-		UTA: 1610612762,
-	},
-	wnba: {
-		ATL: 1611661330,
-		CHI: 1611661329,
-		CON: 1611661323,
-		DAL: 1611661321,
-		GSV: 1611661331,
-		IND: 1611661325,
-		LAS: 1611661320,
-		LVA: 1611661319,
-		MIN: 1611661324,
-		NYL: 1611661313,
-		PDX: 1611661327,
-		PHX: 1611661317,
-		SEA: 1611661328,
-		TOR: 1611661332,
-		WAS: 1611661322,
-	},
-};
-
-// NBA stats standings use TeamID but the frontend styles teams by tricode.
-const TEAM_TRICODE_BY_ID_BY_LEAGUE = Object.fromEntries(
-	Object.entries(TEAM_IDS_BY_LEAGUE).map(([leagueId, teams]) => [
-		leagueId,
-		Object.fromEntries(Object.entries(teams).map(([tricode, teamId]) => [teamId, tricode])),
-	]),
-);
+// Bump the import version after publishing updated team data to GitHub Pages.
+const TEAMS_URL = `${PROD_ORIGIN}/data/teams.json?v=2026-12-13-v1`;
 
 // === Cache ===
+const teamTricodesByLeague = new Map();
 const cachedSeasonContexts = new Map();
 const SEASON_CONTEXT_TTL_MS = 60 * 1000;
 let kvPromise = null;
@@ -815,6 +759,16 @@ async function handleFetchExcitement(req, origin, league) {
 	}, origin);
 }
 
+async function getTeamTricodes(leagueId) {
+	if (!teamTricodesByLeague.has(leagueId)) {
+		const { default: teams } = await import(TEAMS_URL, { with: { type: "json" } });
+		// NBA stats standings use TeamID but the frontend styles teams by tricode.
+		const entries = Object.entries(teams[leagueId]).map(([code, team]) => [team.id, code]);
+		teamTricodesByLeague.set(leagueId, Object.fromEntries(entries));
+	}
+	return teamTricodesByLeague.get(leagueId);
+}
+
 function getCell(row, headerIndex, name) {
 	return row[headerIndex.get(name)];
 }
@@ -846,7 +800,7 @@ function createStandingsTeam(row, headerIndex, teamTricode) {
 	};
 }
 
-function buildStandingsFromOfficialData(standingsJson, season, league) {
+function buildStandingsFromOfficialData(standingsJson, season, teamTricodeById) {
 	const resultSet = standingsJson?.resultSets?.find((set) => set?.name === "Standings");
 	const headers = resultSet?.headers ?? [];
 	const rows = resultSet?.rowSet ?? [];
@@ -858,7 +812,6 @@ function buildStandingsFromOfficialData(standingsJson, season, league) {
 	const headerIndex = new Map(headers.map((header, index) => [header, index]));
 	const east = [];
 	const west = [];
-	const teamTricodeById = TEAM_TRICODE_BY_ID_BY_LEAGUE[league.id];
 
 	for (const row of rows) {
 		const teamId = getCell(row, headerIndex, "TeamID");
@@ -881,7 +834,7 @@ function buildStandingsFromOfficialData(standingsJson, season, league) {
 	};
 }
 
-function buildDivisionsFromOfficialData(standingsJson, league) {
+function buildDivisionsFromOfficialData(standingsJson, teamTricodeById) {
 	const resultSet = standingsJson?.resultSets?.find((set) => set?.name === "Standings");
 	const headers = resultSet?.headers ?? [];
 	const rows = resultSet?.rowSet ?? [];
@@ -892,7 +845,6 @@ function buildDivisionsFromOfficialData(standingsJson, league) {
 
 	const headerIndex = new Map(headers.map((header, index) => [header, index]));
 	const divisions = {};
-	const teamTricodeById = TEAM_TRICODE_BY_ID_BY_LEAGUE[league.id];
 
 	for (const row of rows) {
 		const teamId = getCell(row, headerIndex, "TeamID");
@@ -988,15 +940,25 @@ Deno.serve(async (req, context) => {
 
 		// --- /standings: fetch fresh ---
 		if (PATH === "/standings") {
+			let teamTricodeById;
+			try {
+				teamTricodeById = await getTeamTricodes(league.id);
+			} catch (error) {
+				console.error("Unable to import team data:", error);
+				return new Response("Team data unavailable", {
+					status: 503,
+					headers: withCors(origin, { "content-type": "text/plain; charset=utf-8" }),
+				});
+			}
 			const seasonContext = await getSeasonContext(league);
 			const seasonString = seasonContext.season;
 			const standingsUrl = getOfficialStandingsUrl(seasonString, league);
 			const data = await fetchUpstream(standingsUrl, league, true);
-			const payload = buildStandingsFromOfficialData(data, seasonString, league);
+			const payload = buildStandingsFromOfficialData(data, seasonString, teamTricodeById);
 			if (league.id === "nba") {
 				const divisionsUrl = getOfficialStandingsUrl(seasonString, league, "div");
 				const divisionsData = await fetchUpstream(divisionsUrl, league, true);
-				payload.divisions = buildDivisionsFromOfficialData(divisionsData, league);
+				payload.divisions = buildDivisionsFromOfficialData(divisionsData, teamTricodeById);
 			}
 			console.log("[/standings] official season", league.id, payload.season);
 			return respondWithCors(payload, origin, 60);
