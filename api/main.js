@@ -74,9 +74,6 @@ const TOP_EXCITEMENT_MAX_ITEMS = 10;
 const TOP_EXCITEMENT_MIN_AGE_MS = 6 * 60 * 60 * 1000;
 const TOP_EXCITEMENT_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 
-// Bump the import version after publishing updated team data to GitHub Pages.
-const TEAMS_URL = `${PROD_ORIGIN}/data/teams.json?v=2026-12-13-v1`;
-
 // === Cache ===
 const teamTricodesByLeague = new Map();
 const cachedSeasonContexts = new Map();
@@ -761,7 +758,11 @@ async function handleFetchExcitement(req, origin, league) {
 
 async function getTeamTricodes(leagueId) {
 	if (!teamTricodesByLeague.has(leagueId)) {
-		const { default: teams } = await import(TEAMS_URL, { with: { type: "json" } });
+		// Keep the URL literal for Deno Deploy and bump its version after publishing team data.
+		const { default: teams } = await import(
+			"https://nba-spielplan.de/data/teams.json?v=2026-12-13-v1",
+			{ with: { type: "json" } }
+		);
 		// NBA stats standings use TeamID but the frontend styles teams by tricode.
 		const entries = Object.entries(teams[leagueId]).map(([code, team]) => [team.id, code]);
 		teamTricodesByLeague.set(leagueId, Object.fromEntries(entries));
