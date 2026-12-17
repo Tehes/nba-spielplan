@@ -760,7 +760,7 @@ async function getTeamTricodes(leagueId) {
 	if (!teamTricodesByLeague.has(leagueId)) {
 		// Keep the URL literal for Deno Deploy and bump its version after publishing team data.
 		const { default: teams } = await import(
-			"https://nba-spielplan.de/data/teams.json?v=2026-12-13-v1",
+			"https://nba-spielplan.de/data/teams.json?v=2026-12-18-v1",
 			{ with: { type: "json" } }
 		);
 		// NBA stats standings use TeamID but the frontend styles teams by tricode.
