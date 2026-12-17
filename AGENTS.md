@@ -384,6 +384,18 @@ When making changes, always provide:
 - SVGs may be used inline or via `<img>`, following existing project patterns.
 - Do not introduce build-time asset processing or optimization steps.
 
+### Favicon and App Icon Design
+
+- Design the favicon and app icon separately. Keep the basketball recognizable in both and adapt
+  its proportions and spacing to each use.
+- **Browser favicon** — Make `favicon.svg` recognizable in small browser tabs. Use a simple
+  silhouette, fill most of the available space, and check contrast against light and dark tabs.
+  Remove fine details that disappear at tab size. Derive any favicon fallback from this artwork.
+- **App icon** — Design `app-icon.svg` for home screens and launchers. Extend an opaque background
+  to all four edges. Keep essential details inside a centered circle with a diameter of 80% of
+  the icon width so different system masks can crop the edges safely. Export both app PNGs from
+  this SVG at the sizes listed in the [README](README.md#favicons-and-app-icons).
+
 ---
 
 ## Git Workflow (Scope)

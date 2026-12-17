@@ -72,7 +72,7 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     bracket feed lists all matchups.
 
 - **Offline-ready PWA**
-  - Installable via `manifest.json`, Apple touch meta tags, and service-worker registration.
+  - Uses `manifest.json` for German and `manifest-en.json` for English, with shared [app icons](#favicons-and-app-icons).
   - Service worker keeps the app shell and fonts available through a stale-while-revalidate strategy.
   - Client-side Cache Storage keeps the most recent season-specific schedule, standings, and bracket
     payloads and reuses them between visits until fresh data arrives.
@@ -204,6 +204,24 @@ the latest valid response separately in Cache API storage for offline use.
 ---
 
 ## Development
+
+### Favicons and app icons
+
+The browser favicon and app icon use separate SVGs in `icons/`. Export both PNGs from `app-icon.svg`.
+
+| File           | Size     | Used for                                 | Manifest purpose |
+| -------------- | -------- | ---------------------------------------- | ---------------- |
+| `favicon.svg`  | Scalable | Browser tabs and bookmarks               | —                |
+| `app-icon.svg` | Scalable | Home screens and app launchers           | `any maskable`   |
+| `192x192.png`  | 192×192  | Apple touch icon on iPhone and iPad, PWA | `any` (default)  |
+| `512x512.png`  | 512×512  | Home screens and app launchers           | `any maskable`   |
+
+Use the same icon links in `index.html` and `game.html`.
+
+```html
+<link rel="apple-touch-icon" href="icons/192x192.png" />
+<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+```
 
 ### Service Worker
 
