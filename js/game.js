@@ -16,7 +16,8 @@ import { downloadGameCalendar, shareGame } from "./game-links.js";
 import { getMatchupColors } from "./game-colors.js";
 import { setTeamLogo } from "./team-logos.js";
 import { computeGameExcitement } from "./excitement.js";
-import { initServiceWorkerRegistration, SERVICE_WORKER_CONFIG } from "./service-worker-registration.js";
+import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
+import { initServiceWorker } from "./service-worker-manager.js";
 
 const REFRESH_INTERVAL_MS = 60000;
 const SCHEDULE_REFRESH_MS = 15 * 60000;
@@ -606,6 +607,11 @@ function switchTab() {
 }
 
 function init() {
+	initServiceWorker({
+		useServiceWorker: USE_SERVICE_WORKER,
+		autoReloadOnSwUpdate: AUTO_RELOAD_ON_SW_UPDATE,
+	});
+
 	const params = new URL(globalThis.location.href).searchParams;
 	gameId = params.get("id") || "";
 	leagueId = params.get("league") || "nba";
@@ -701,5 +707,4 @@ function init() {
 	refreshGame();
 }
 
-initServiceWorkerRegistration(SERVICE_WORKER_CONFIG);
 init();

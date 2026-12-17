@@ -264,10 +264,20 @@ Accessibility should be **pragmatic, not performative**.
 ## Service Workers (Very Conservative)
 
 - Do not modify SW logic unless explicitly requested.
+- Preserve `USE_SERVICE_WORKER = true` and `AUTO_RELOAD_ON_SW_UPDATE = true` in
+  `js/service-worker-config.js` unless explicitly asked to change them.
+- Keep `js/service-worker-manager.js` byte-identical to the Starting Template across projects.
+  Both `js/app.js` and `js/game.js` pass the shared settings to `initServiceWorker()`.
+  Leave registration, update checks and automatic reloads to the manager. Keep project-specific
+  caching in `service-worker.js` and application behavior in the entry points.
+- Use a stable `service-worker.js` URL with `updateViaCache: "none"`. Define the version only in
+  `service-worker.js` as `const VERSION = "YYYY-MM-DD-vN";`. Start at `v1` each day and increment
+  `N` for each additional relevant commit that day. Never put a version in the registration URL.
 - Respect:
   - Versioning
   - Cache prefixes
   - Scope detection (GitHub Pages vs custom domain vs localhost)
+  - Static HTML query handling and the `-data-cache` exclusion
 - If a project has an active Service Worker, bump its version only when changes affect the deployed
   application's behavior, files used by the browser (HTML, CSS, JavaScript, assets, or runtime data),
   or Service Worker behavior.
@@ -278,6 +288,17 @@ Accessibility should be **pragmatic, not performative**.
   (no delayed bump in a later commit).
 - Never experiment with SW behavior.
 - Do not enable SWs in environments explicitly excluded by the project.
+
+### Offline Strategy
+
+- Use runtime caching by default. Offline support is an optional convenience for returning visitors.
+  Full offline availability after the first visit is generally unnecessary.
+- Consider precaching when normal browsing is unlikely to cover the resources users expect offline.
+  Users should not have to explore every option or encounter every possible outcome to cache them.
+- Precache only when the expected benefit and reuse justify the extra download size and maintenance.
+- Derive the NBA and WNBA logo lists, including variants, from `data/teams.json`. Precache the JSON
+  and `img/no-logo.svg` too. A missing logo must not block installation.
+- Keep API data in the application-managed `nba-data-cache` with its own refresh and invalidation logic.
 
 ---
 

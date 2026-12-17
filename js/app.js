@@ -22,7 +22,8 @@ import { getGamePageUrl } from "./game-links.js";
 import { setTeamLogo } from "./team-logos.js";
 import { getMatchupColors } from "./game-colors.js";
 import { computeGameExcitement } from "./excitement.js";
-import { initServiceWorkerRegistration, SERVICE_WORKER_CONFIG } from "./service-worker-registration.js";
+import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
+import { initServiceWorker } from "./service-worker-manager.js";
 
 async function fetchData(url, updateFunction, forceNetwork = false) {
 	const cacheName = "nba-data-cache"; // never change "-data-" because its used in cleanup
@@ -2475,6 +2476,11 @@ async function loadData() {
 }
 
 function init() {
+	initServiceWorker({
+		useServiceWorker: USE_SERVICE_WORKER,
+		autoReloadOnSwUpdate: AUTO_RELOAD_ON_SW_UPDATE,
+	});
+
 	loadStandingsViewPreferences();
 	applyMode();
 	globalThis.umami?.track("Schedule", {
@@ -2619,5 +2625,3 @@ globalThis.app = {
 };
 
 globalThis.app.init();
-
-initServiceWorkerRegistration(SERVICE_WORKER_CONFIG);

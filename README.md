@@ -205,9 +205,21 @@ the latest valid response separately in Cache API storage for offline use.
 
 ## Development
 
-- Shared Service Worker settings live in `js/service-worker-registration.js`. Set
-  `SERVICE_WORKER_CONFIG.useServiceWorker` to `false` for local debugging, or bump its
-  `serviceWorkerVersion` once for an application update. Both HTML pages use the same version.
+### Service Worker
+
+- Both `js/app.js` and `js/game.js` call `initServiceWorker()` with the shared settings from
+  `js/service-worker-config.js`. Keep `USE_SERVICE_WORKER` and `AUTO_RELOAD_ON_SW_UPDATE` set to `true`.
+- Keep `js/service-worker-manager.js` byte-identical to the
+  [Starting Template](https://github.com/Tehes/startingTemplate). It registers `service-worker.js`
+  at a stable URL with `updateViaCache: "none"` and handles update checks and automatic reloads.
+  It also provides the `appupdate` event on `document` and the `isUpdateAvailable()` export.
+- Set `VERSION` only in `service-worker.js`. Use one unique `YYYY-MM-DD-vN` per commit that changes
+  deployed behavior, browser files, runtime data or the worker itself. Start at `v1` each day and
+  increment `N` for subsequent changes that day. Skip documentation-only commits.
+- The worker precaches `data/teams.json`, the team logos and their variants, and `img/no-logo.svg`.
+  Other assets are cached during use. Static HTML navigations share a cache entry per path across
+  query strings, so a previously cached page can open offline with different game or date parameters.
+  Available game data depends on the application's separate `nba-data-cache`, which survives worker updates.
 
 ## License and usage
 
