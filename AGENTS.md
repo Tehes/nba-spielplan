@@ -13,6 +13,8 @@ It is binding. When in doubt, choose the most conservative option and change les
 - **Vanilla first**\
   Plain HTML, CSS, and JavaScript. No frameworks.
 
+- Prefer native browser functionality over custom implementations.
+
 - **Pragmatic over clever**\
   No academic abstractions. No overengineering.
 
@@ -26,7 +28,8 @@ It is binding. When in doubt, choose the most conservative option and change les
 - **JavaScript:** Vanilla JS only
   - ES Modules allowed and preferred where already used
     - Use `.js` file extensions.
-    - Use relative paths only (`./`, `../`).
+    - Use relative paths (`./`, `../`) for project files.
+    - Import runtime modules such as `cloudflare:workers` only in the matching backend.
     - Do not use bare module specifiers.
 - **No TypeScript**
 - **No new dependencies**
@@ -310,6 +313,41 @@ Accessibility should be **pragmatic, not performative**.
 
 ---
 
+## Documentation
+
+- The root `README.md` primarily serves as a project showcase
+  and provides transparency about the source code.
+- Focus on the project's purpose, features, usage, screenshots,
+  distinctive capabilities, credits and licensing.
+- Highlight noteworthy technical achievements, algorithms,
+  architecture, design decisions and creative solutions where
+  they help readers appreciate the project and its complexity.
+- Technical explanations may be detailed when they contribute
+  meaningfully to the project's presentation.
+- Explain how and why the project works. Avoid turning the
+  README into a developer or operations manual.
+- Do not add developer-oriented instructions by default, including:
+  - Local development and self-hosting instructions
+  - Build and deployment procedures
+  - Maintenance workflows and testing commands
+  - Internal configuration and file inventories
+  - Asset export instructions
+  - Contribution guidelines
+- Keep necessary operational documentation in dedicated files,
+  such as `api/README.md` or documentation under `docs/`.
+- Installation instructions intended for end users are welcome.
+- Respect the existing purpose, audience, language and tone
+  of each project's README.
+- Exceptions apply when explicitly requested or when technical
+  documentation is central to the project's intended use,
+  such as libraries, developer tools, starter templates
+  and internal projects.
+- Do not automatically update the README for every code change.
+  Update it when the change affects its accuracy or adds
+  meaningful value to the project presentation.
+
+---
+
 ## Working Style
 
 When making changes, always provide:
@@ -354,25 +392,37 @@ When making changes, always provide:
 - Development is typically done via:
   - VS Code
   - Local static server (e.g. `http://127.0.0.1:5500`)
-- Deployment targets:
+- Frontend deployment targets:
   - GitHub Pages
   - Sometimes custom domains
 - Do not assume Node.js scripts, CLIs, or build pipelines.
 
 ---
 
-## Deno Usage
+## Backend (Cloudflare Workers and Deno Deploy)
 
-- Deno is used **only** for server-side or edge code (e.g. APIs, endpoints, KV-backed logic).
-- Client-side code runs in the browser and must use Web Platform APIs only.
+- The backend is optional. An unused `api/` template alone does not mean a project uses a backend.
+  For frontend-only projects, skip all Worker setup, commands and deployment checks.
+- Use **Cloudflare Workers** for new backends. Existing **Deno Deploy** projects are migrating
+  gradually. Keep each project's current runtime unless a migration is explicitly requested.
+- Check the API entry point, deployment configuration and project docs to identify the runtime.
+  A `deno.json` file alone may just configure formatting and linting.
+- For Cloudflare, use the `cf` CLI unless the project has a Wrangler configuration file.
+  Follow the project's deployment instructions and preserve existing bindings.
+- Keep backend code in the same repository as the frontend and deploy it separately.
+  Follow the existing API structure, typically a single entry point at `api/main.js`.
+- For new Workers, follow `api/README.md`. Connect **Cloudflare Workers Builds** once per repo.
+  Use the production branch, disable previews and configure Builds to run `sh api/deploy.sh`
+  from the repository root.
+  After setup, relevant pushes deploy automatically. Reserve manual deployment for initial
+  setup or recovery.
+- Keep Worker modules, files staged by `api/deploy.sh` and Cloudflare's build watch paths in sync.
+  Include shared runtime data used by the Worker. Exclude frontend-only files and documentation.
+  Record project-specific settings and verification steps in `api/README.md`.
+- If the frontend depends on a backend change, release in two pushes. Push the backward-compatible
+  backend first, verify the build for that commit and test the live Worker before pushing the frontend.
+- Use only Web Platform APIs in browser code. Keep runtime-specific code in the backend.
 - Do not use Node.js-specific APIs (`fs`, `path`, `process`, etc.).
-- Do not mix browser code and Deno-specific code in the same file.
-- Follow the existing project structure to determine whether a file targets browser or Deno.
-- Server-side endpoints are deployed via **Deno Deploy**.
-- Cloud functions live inside the GitHub Pages repository.
-- Endpoints are typically implemented in a single entry file (e.g. `api/main.js`), which Deno Deploy
-  uses to build and expose the API routes.
-- Follow the existing API file structure instead of introducing multiple entry points.
 
 ---
 
