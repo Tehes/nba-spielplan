@@ -5,6 +5,21 @@ It is binding. When in doubt, choose the most conservative option and change les
 
 ---
 
+## Project-Specific Guidelines
+
+- If a `GUIDELINES.md` exists in the repository root, read it before making changes.
+- Follow its project-specific rules, constraints and documentation requirements.
+  Read referenced documentation when relevant to the task.
+- Project-specific guidelines take precedence over general guidelines in this file.
+- Keep `AGENTS.md` identical across projects using the Starting Template.
+  Put project-specific additions in `GUIDELINES.md`.
+- If recurring project-specific rules, constraints or workflows emerge, proactively suggest
+  creating a `GUIDELINES.md`. Explain its purpose and proposed contents, and obtain approval
+  before creating it.
+- Do not create a `GUIDELINES.md` by default or solely to duplicate existing documentation.
+
+---
+
 ## Core Principles
 
 - **Minimal diffs only**\
@@ -146,6 +161,7 @@ Avoid:
 ## CSS Conventions
 
 - Prefer **CSS custom properties** for colors, spacing, shadows, timing
+- Always use `rem` for explicit font sizes
 - Respect `prefers-color-scheme` when present
 - **Scoped selectors over prefix inflation**
   - Prefer `#container .item` over BEM-style prefixes like `block__element`
@@ -267,12 +283,9 @@ Accessibility should be **pragmatic, not performative**.
 ## Service Workers (Very Conservative)
 
 - Do not modify SW logic unless explicitly requested.
-- Preserve `USE_SERVICE_WORKER = true` and `AUTO_RELOAD_ON_SW_UPDATE = true` in
-  `js/service-worker-config.js` unless explicitly asked to change them.
-- Keep `js/service-worker-manager.js` byte-identical to the Starting Template across projects.
-  Both `js/app.js` and `js/game.js` pass the shared settings to `initServiceWorker()`.
-  Leave registration, update checks and automatic reloads to the manager. Keep project-specific
-  caching in `service-worker.js` and application behavior in the entry points.
+- Preserve the project's Service Worker and auto-reload settings unless explicitly asked to change them.
+- Keep the Service Worker manager project-independent. Put configuration and app-specific update
+  handling in the application's entry point and project-specific caching in `service-worker.js`.
 - Use a stable `service-worker.js` URL with `updateViaCache: "none"`. Define the version only in
   `service-worker.js` as `const VERSION = "YYYY-MM-DD-vN";`. Start at `v1` each day and increment
   `N` for each additional relevant commit that day. Never put a version in the registration URL.
@@ -299,9 +312,8 @@ Accessibility should be **pragmatic, not performative**.
 - Consider precaching when normal browsing is unlikely to cover the resources users expect offline.
   Users should not have to explore every option or encounter every possible outcome to cache them.
 - Precache only when the expected benefit and reuse justify the extra download size and maintenance.
-- Derive the NBA and WNBA logo lists, including variants, from `data/teams.json`. Precache the JSON
-  and `img/no-logo.svg` too. A missing logo must not block installation.
-- Keep API data in the application-managed `nba-data-cache` with its own refresh and invalidation logic.
+- Derive asset lists from existing project data where possible to avoid duplicate inventories.
+- Keep cached API data in a separate, application-managed cache with its own refresh and invalidation logic.
 
 ---
 
@@ -436,15 +448,16 @@ When making changes, always provide:
 
 ### Favicon and App Icon Design
 
-- Design the favicon and app icon separately. Keep the basketball recognizable in both and adapt
-  its proportions and spacing to each use.
+- Keep the template placeholders transparent. When creating project artwork, design the favicon
+  and app icon separately. They may share a symbol, but adapt its proportions and spacing to each use.
 - **Browser favicon** — Make `favicon.svg` recognizable in small browser tabs. Use a simple
   silhouette, fill most of the available space, and check contrast against light and dark tabs.
   Remove fine details that disappear at tab size. Derive any favicon fallback from this artwork.
 - **App icon** — Design `app-icon.svg` for home screens and launchers. Extend an opaque background
   to all four edges. Keep essential details inside a centered circle with a diameter of 80% of
   the icon width so different system masks can crop the edges safely. Export both app PNGs from
-  this SVG at the sizes listed in the [README](README.md#favicons-and-app-icons).
+  this SVG at the sizes listed in the
+  [Starting Template README](https://github.com/Tehes/startingTemplate/blob/master/README.md#favicons-and-app-icons).
 
 ---
 
