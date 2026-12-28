@@ -1,0 +1,23 @@
+{
+	"name": "nba-spielplan",
+	"compatibilityDate": "2026-12-28",
+	"workersDev": true,
+	"previewUrls": false,
+	"env": {
+		"FEEDS": { "type": "durable-object", "worker": "nba-spielplan", "exportName": "FeedContainer" },
+		"LEAGUES": { "type": "durable-object", "worker": "nba-spielplan", "exportName": "LeagueState" }
+	},
+	"exports": {
+		"FeedContainer": { "type": "durable-object", "storage": "sqlite", "container": "nba-spielplan-feeds" },
+		"LeagueState": { "type": "durable-object", "storage": "sqlite" }
+	},
+	"manifest": {
+		"type": "complete",
+		"mainModule": "api/worker.js",
+		"modules": {
+			"api/worker.js": { "type": "esm" },
+			"js/excitement.js": { "type": "esm" },
+			"data/teams.json": { "type": "text" }
+		}
+	}
+}

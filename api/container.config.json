@@ -1,0 +1,7 @@
+{
+	"name": "nba-spielplan-feeds",
+	"schedulingPolicy": "durable-object",
+	"images": {
+		"feeds": { "localReference": "nba-spielplan-feeds:local" }
+	}
+}
