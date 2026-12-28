@@ -1384,7 +1384,6 @@ function renderTodaysGames() {
 	});
 
 	if (needsPolling) {
-		if (!livePoll) fetchLiveOnce();
 		startLivePolling();
 	} else {
 		stopLivePolling();
@@ -1450,7 +1449,7 @@ function formatExcitementRating(score) {
 	return `${(score / 10).toFixed(1)}/10`;
 }
 
-async function fetchExcitementScoresFromKv(gameIds, leagueId = currentLeague) {
+async function fetchCachedExcitementScores(gameIds, leagueId = currentLeague) {
 	const uncachedGameIds = Array.from(new Set(gameIds)).filter((gameId) => {
 		return typeof gameId === "string" && !excitementCache.has(getExcitementCacheKey(leagueId, gameId));
 	});
@@ -1491,7 +1490,7 @@ async function fetchExcitementScoresFromKv(gameIds, leagueId = currentLeague) {
 
 		return { scores, missing };
 	} catch (error) {
-		console.warn("KV excitement fetch failed; using play-by-play fallback:", error);
+		console.warn("Cached excitement fetch failed; using play-by-play fallback:", error);
 		return { scores: {}, missing: uncachedGameIds };
 	}
 }
@@ -1534,7 +1533,7 @@ async function hydrateExcitementRatings(ratings, leagueId = currentLeague) {
 	}
 
 	const pendingGameIds = pendingRatings.map(({ gameId }) => gameId);
-	const { missing } = await fetchExcitementScoresFromKv(pendingGameIds, leagueId);
+	const { missing } = await fetchCachedExcitementScores(pendingGameIds, leagueId);
 	const missingGameIds = new Set(missing);
 
 	pendingRatings.forEach(({ gameId, element }) => {

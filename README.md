@@ -2,9 +2,9 @@
 
 NBA/WNBA Schedule is a lightweight Progressive Web App (PWA) that shows NBA and WNBA games in your
 local timezone, keeps live scores in sync, and lets you filter the schedule for exactly what you
-care about—without ads or trackers. The UI is written in plain HTML/CSS/JS, backed by a tiny Deno
-edge function that shields the official NBA and WNBA JSON feeds, normalizes official standings, and
-coordinates the active season across feeds while storing season-scoped excitement ratings in KV.
+care about—without ads or trackers. The UI is written in plain HTML/CSS/JS, backed by a Cloudflare
+Worker that serves the official NBA and WNBA feeds, normalizes standings and keeps track of
+each league’s active season and game ratings.
 
 ---
 
@@ -160,10 +160,13 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
 
 ## Data Flow & Backend
 
-The backend is powered by a Deno Deploy edge function (api/main.js), which proxies and sanitizes NBA
-and WNBA endpoints. NBA is the default; league-aware endpoints also accept `?league=nba` or
-`?league=wnba`. The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for
-broadcast labels.
+A [Cloudflare Worker](api/worker.js) handles the API. A [private container](api/container.js)
+runs Deno and impit to fetch the official NBA and WNBA feeds. When several visitors request
+the same feed at the same time, they share one upstream request. The container shuts down
+after a period of inactivity.
+
+NBA is the default. League-aware endpoints also accept `?league=nba` or `?league=wnba`.
+The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for broadcast labels.
 
 | Endpoint               | Purpose                         | Notes                                                                                    |
 | ---------------------- | ------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -171,21 +174,22 @@ broadcast labels.
 | `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                       |
 | `/scoreboard`          | Live in-day scoreboard feed     | Always proxied without caching; powers the game detail page and in-day score updates. |
 | `/odds`                | Estimated win probabilities     | NBA-only; normalizes FanDuel win odds to 100%; HTTP-cacheable for 60 seconds.             |
-| `/top-excitement`      | Top excitement-rated games      | Read-only KV endpoint for the current season's cached highlight list.                    |
-| `/backfill-excitement` | Excitement cache warmup         | POST endpoint that queues one lazy, batch-limited KV backfill for the active league.     |
-| `/fetch-excitement`    | Specific cached ratings         | POST endpoint that reads requested game IDs from KV and returns `scores` plus `missing`. |
+| `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                      |
+| `/backfill-excitement` | Excitement cache warmup         | POST queues a batch of up to eight missing ratings for the active league.                 |
+| `/fetch-excitement`    | Specific cached ratings         | POST reads requested ratings from SQLite and returns `scores` plus `missing`.             |
 | `/playoffbracket`      | Official playoff bracket JSON   | NBA/WNBA; returns `available: false` until the active season's feed exists.              |
 | `/istbracket`          | NBA Cup (IST) bracket JSON      | NBA-only; returns `available: false` until the active season's feed exists.              |
 | `/boxscore/:id`        | Per-game boxscore               | Uncached proxy to the active league's live boxscore JSON.                                |
 | `/playbyplay/:id`      | Per-game play-by-play           | Uncached proxy to the active league's live play-by-play JSON.                            |
 
-The backend advances each league's active season only when the new schedule contains a valid game
-and persists that monotonic state in KV. The frontend includes the active season in standings and
-bracket cache URLs so old payloads cannot mix with a new schedule. Core endpoints are consumed via
-`fetchData`, which first checks the Cache API before hitting the network. When games are live, the app polls `/scoreboard` every minute and merges the
-fresh scores into the already-rendered cards. Excitement ratings are KV-first: after the initial
-page data load, the client starts a non-blocking `/backfill-excitement` request, then batches
-specific finished game IDs through `/fetch-excitement`; only `missing` IDs fall back to client-side
+Each league has its own SQLite-backed Durable Object. It stores the season and ratings,
+advancing the season only when a new schedule contains a valid game. The frontend includes
+the active season in standings and bracket cache URLs so old payloads cannot mix with a new
+schedule. For core data, `fetchData` checks the Cache API before hitting the network. During
+live games, the app polls `/scoreboard` every minute and updates the scores on the game cards.
+
+After the initial page load, the client starts a non-blocking `/backfill-excitement` request
+and sends batches of finished game IDs to `/fetch-excitement`. Only `missing` IDs fall back to client-side
 play-by-play calculation. Once regular-season progress reaches 100%, the client reads
 `/top-excitement` and renders the cached Top 10 list when items are available. The client keeps NBA
 and WNBA cache keys separate for schedule, standings, scoreboard, next-game markers, and excitement
@@ -196,8 +200,8 @@ while core API payloads use the client's separate data cache.
 The `/odds` endpoint returns `{ updatedAt, games }`. Each game includes `gameId`, `homeTeamId`,
 `awayTeamId`, `homeWinProbability`, and `awayWinProbability`; probabilities are percentages that
 sum to 100. Only FanDuel's US `2way` market is used. Games without valid FanDuel win odds are
-omitted, and an empty feed returns `games: []`. Each request reaching the API fetches the NBA feed
-again, without an API cache or KV reads or writes. Responses use `Cache-Control: public, max-age=60`
+omitted, and an empty feed returns `games: []`. The API shares concurrent requests for fresh odds
+without storing them in SQLite. Responses use `Cache-Control: public, max-age=60`
 without `stale-while-revalidate`. The detail page requests odds with `cache: "default"` and stores
 the latest valid response separately in Cache API storage for offline use.
 

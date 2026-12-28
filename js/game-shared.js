@@ -1,4 +1,4 @@
-export const API_BASE_URL = "https://nba-spielplan.tehes.deno.net";
+export const API_BASE_URL = "https://nba-spielplan.tehes.workers.dev";
 export const MODE_STORAGE_KEY = "nba-spielplan_mode";
 export const LEAGUE_STORAGE_KEY = "nba-spielplan_league";
 export const SCHEDULE_CACHE_VERSION = "4";
