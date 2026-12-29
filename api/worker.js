@@ -216,6 +216,11 @@ async function getFeedHeaders(res, payload) {
 	return headers;
 }
 
+// Compression can turn a strong upstream ETag from an older cache entry into a weak one.
+function asWeakETag(etag) {
+	return etag?.startsWith('"') ? `W/${etag}` : etag;
+}
+
 async function respondWithGameFeed(req, origin, state, kind, gameId = "") {
 	const validator = req.method === "GET" ? req.headers.get("If-None-Match") : null;
 	const { body, status, headers } = await state.getGameFeed(kind, gameId, validator);
@@ -714,7 +719,7 @@ export class LeagueState extends DurableObject {
 	async getGameFeed(kind, gameId = "", validator = null) {
 		const feed = await this.#getSharedGameFeed(kind, gameId);
 		// Concurrent callers share the fetch, but each has its own validator.
-		if (feed.status === 200 && validator && feed.headers.etag === validator) {
+		if (feed.status === 200 && validator && feed.headers.etag === asWeakETag(validator)) {
 			return { ...feed, body: null, status: 304 };
 		}
 		// Existing TEXT rows expire normally. New rows contain gzip BLOBs.
@@ -742,7 +747,11 @@ export class LeagueState extends DurableObject {
 				now,
 			);
 			if (cached) {
-				return { body: cached.body, headers: JSON.parse(cached.headers), status: 200, final: true };
+				const headers = JSON.parse(cached.headers);
+				if (headers.etag) {
+					headers.etag = asWeakETag(headers.etag);
+				}
+				return { body: cached.body, headers, status: 200, final: true };
 			}
 		}
 		const pending = this.#loadGameFeed(kind, gameId).then((feed) => {
