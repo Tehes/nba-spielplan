@@ -449,7 +449,8 @@ export function createScoreboardPoller(onUpdate, onError) {
 	async function poll(session) {
 		let games;
 		try {
-			const data = await fetchApi(getApiUrl("/scoreboard", session.leagueId));
+			// Native ETag revalidation avoids a CORS preflight on each poll.
+			const data = await fetchApi(getApiUrl("/scoreboard", session.leagueId), { cache: "default" });
 			games = new Map(data.scoreboard.games.map((game) => [game.gameId, game]));
 		} catch (error) {
 			console.warn("Live scoreboard refresh failed:", error);

@@ -278,7 +278,7 @@ async function loadGameStats(retry = false) {
 			playByPlayFresh = false;
 		}
 		const results = await Promise.allSettled(
-			feeds.map((feed) => fetchApi(getApiUrl(`/${feed}/${gameId}`, leagueId))),
+			feeds.map((feed) => fetchApi(getApiUrl(`/${feed}/${gameId}`, leagueId), { cache: "default" })),
 		);
 		results.forEach((result, index) => {
 			if (result.status === "rejected") {
