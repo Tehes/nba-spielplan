@@ -54,6 +54,7 @@ let currentBroadcastRegion = getModeBroadcastRegion(currentMode);
 
 // Data Holders
 let liveById = new Map();
+const liveCards = new WeakMap();
 const scoreboard = createScoreboardPoller(updateLive, markRequestFailed);
 let scheduleFromCache = true;
 let ratingCache;
@@ -69,6 +70,7 @@ let games = {
 	scheduled: [],
 };
 let istBracket = null;
+let cupHideAt = Infinity;
 let playoffBracket = null;
 
 let eastData = [];
@@ -434,10 +436,6 @@ function getScheduleGameState(game, now) {
 	return getGameState(game, { live: liveById.get(game.gameId), now, fromCache: scheduleFromCache });
 }
 
-function shouldPollLiveGames(now) {
-	return games.today.some((game) => getScheduleGameState(game, now).isLive);
-}
-
 function syncModeUrl() {
 	const url = new URL(globalThis.location.href);
 	url.searchParams.set("mode", currentMode);
@@ -727,11 +725,6 @@ function getTeamMetaLabel(game, team, preferPostseasonSeed = false) {
 	return getTeamRecordLabel(team);
 }
 
-function renderTeamMetaLabels(game, homeWL, visitingWL, preferPostseasonSeed = false) {
-	homeWL.textContent = getTeamMetaLabel(game, game.homeTeam, preferPostseasonSeed);
-	visitingWL.textContent = getTeamMetaLabel(game, game.awayTeam, preferPostseasonSeed);
-}
-
 function getRegularSeasonProgressPercentage() {
 	const teamCount = eastData.length + westData.length;
 	if (teamCount === 0) {
@@ -782,12 +775,8 @@ function updateLive(gamesById) {
 		}
 	}
 	liveById = gamesById;
-	renderTodaysGames();
-	updateBrackets();
+	refreshLiveCards();
 	if (newFinal) {
-		if (!isSelectedDayToday()) {
-			renderMoreGames();
-		}
 		// Keep the refresh due if the tab is hidden before a pending reload can start.
 		refreshAt = 0;
 		if (loading) {
@@ -894,6 +883,7 @@ function createMatchupNode(series, extraClass, options = {}) {
 }
 
 function resetCupBracket() {
+	cupHideAt = Infinity;
 	cupWestEl.replaceChildren();
 	cupEastEl.replaceChildren();
 	cupFinalEl.replaceChildren();
@@ -935,13 +925,11 @@ function updateCupBracket() {
 	const allQuarterTeamsDecided = quarterFinals.length === 4 &&
 		quarterFinals.every((s) => s.highSeedTricode && s.lowSeedTricode);
 
-	let finalIsTooOld = false;
-	if (finalSeries && finalSeries.nextGameDateTimeUTC) {
-		const finalDate = new Date(finalSeries.nextGameDateTimeUTC);
-		finalIsTooOld = Date.now() - finalDate.getTime() > CUP_FINAL_HIDE_MS;
-	}
+	cupHideAt = finalSeries?.nextGameDateTimeUTC && !FORCE_SHOW_CUP_BRACKET
+		? Date.parse(finalSeries.nextGameDateTimeUTC) + CUP_FINAL_HIDE_MS
+		: Infinity;
 
-	if (!allQuarterTeamsDecided || (finalIsTooOld && !FORCE_SHOW_CUP_BRACKET)) {
+	if (!allQuarterTeamsDecided || Date.now() > cupHideAt) {
 		resetCupBracket();
 		return;
 	}
@@ -1160,26 +1148,130 @@ function renderEmptyTodayState() {
 	todayEl.appendChild(clone);
 }
 
+function getFinalLabel(game, date, pendingExcitementRatings) {
+	if (!checkboxShowRating.checked) {
+		return t("final");
+	}
+	const cachedScore = ratingCache.get(game.gameId);
+	if (cachedScore !== undefined) {
+		return formatExcitementRating(cachedScore);
+	}
+	if (!canRefresh() || scheduleFromCache) {
+		return t("final");
+	}
+
+	// A schedule refresh can replace the card while its rating is still loading.
+	const cacheKey = getExcitementCacheKey(currentLeague, game.gameId);
+	let request = pendingRatings.get(cacheKey);
+	if (!request) {
+		request = { gameId: game.gameId, cacheKey };
+		pendingRatings.set(cacheKey, request);
+		pendingExcitementRatings.push(request);
+	}
+	request.element = date;
+	return request.waiting ? t("final") : "…";
+}
+
+function setCardText(element, value) {
+	const text = String(value);
+	if (element.textContent !== text) {
+		element.textContent = text;
+	}
+}
+
+function renderGameCardState(card, game, state, pendingExcitementRatings = null) {
+	const { isLive, isFinal, isPostponed, homeScore, awayScore } = state;
+	const selected = pendingExcitementRatings !== null;
+	const date = card.querySelector(".date");
+	date.classList.toggle("live", isLive);
+	if (isLive) {
+		setCardText(date, getLiveLabel(state.current, t));
+	} else if (isFinal && selected) {
+		setCardText(date, getFinalLabel(game, date, pendingExcitementRatings));
+	} else {
+		setCardText(date, isPostponed ? "PPD" : selected ? game.time : t("scheduledTime", { time: game.time }));
+	}
+
+	const showScores = checkboxShowScores.checked && (isLive || isFinal);
+	const fallback = isLive ? "—" : "";
+	const home = card.querySelector(".home-team .score");
+	const away = card.querySelector(".visiting-team .score");
+	setCardText(home, showScores ? homeScore ?? fallback : "");
+	setCardText(away, showScores ? awayScore ?? fallback : "");
+	home.classList.toggle("lower", showScores && isFinal && homeScore < awayScore);
+	away.classList.toggle("lower", showScores && isFinal && awayScore < homeScore);
+	const homeWL = card.querySelector(".home-team .wl");
+	const awayWL = card.querySelector(".visiting-team .wl");
+	setCardText(homeWL, showScores ? "" : getTeamMetaLabel(game, game.homeTeam, isFinal));
+	setCardText(awayWL, showScores ? "" : getTeamMetaLabel(game, game.awayTeam, isFinal));
+
+	// Only today's games can change between schedule refreshes, whichever list contains the card.
+	if (games.today.includes(game)) {
+		liveCards.set(game, { card, state });
+	}
+}
+
+function syncGameFeeds(needsPolling, pendingExcitementRatings) {
+	if (pendingExcitementRatings.length) {
+		hydrateExcitementRatings(pendingExcitementRatings, ratingCache).catch((error) => {
+			console.warn("Excitement ratings could not be hydrated:", error);
+		});
+	}
+
+	if (needsPolling === scoreboard.running) {
+		return;
+	}
+	if (needsPolling) {
+		scoreboard.start(currentLeague);
+	} else {
+		scoreboard.stop();
+	}
+}
+
+function refreshLiveCards() {
+	const now = new Date();
+	const pendingExcitementRatings = [];
+	let needsPolling = false;
+	for (const game of games.today) {
+		const state = getScheduleGameState(game, now);
+		needsPolling ||= state.isLive;
+		const entry = liveCards.get(game);
+		if (!entry?.card.isConnected) {
+			continue;
+		}
+
+		const { card, state: previous } = entry;
+		const scoresChanged = checkboxShowScores.checked &&
+			(state.homeScore !== previous.homeScore || state.awayScore !== previous.awayScore);
+		const statusChanged = state.isLive !== previous.isLive || state.isFinal !== previous.isFinal ||
+			state.isPostponed !== previous.isPostponed;
+		const clockChanged = state.isLive && state.current !== previous.current &&
+			getLiveLabel(state.current, t) !== getLiveLabel(previous.current, t);
+		if (!scoresChanged && !statusChanged && !clockChanged) {
+			continue;
+		}
+		renderGameCardState(card, game, state, card.parentElement === todayEl ? pendingExcitementRatings : null);
+	}
+	syncGameFeeds(needsPolling, pendingExcitementRatings);
+}
+
 function renderTodaysGames() {
 	todayEl.replaceChildren();
 	updateTodayNavigation();
 
 	const now = new Date();
 	const selectedGames = getSelectedDayGames();
-	const needsPolling = shouldPollLiveGames(now);
+	const needsPolling = games.today.some((game) => getScheduleGameState(game, now).isLive);
 	const pendingExcitementRatings = [];
-	const ratingLeague = currentLeague;
 
 	todayInfoEl.classList.toggle("hidden", selectedGames.length === 0);
 
 	if (selectedGames.length > 0) {
 		selectedGames.forEach((g) => {
 			const state = getScheduleGameState(g, now);
-			const { isPostponed, isFinal, isLive } = state;
 			const template = document.querySelector("#template-today");
 			const clone = template.content.cloneNode(true);
 			const card = clone.querySelector(".card");
-			card.dataset.gameCode = g.gameCode;
 			card.dataset.gameId = g.gameId;
 			card.href = getGamePageUrl(g.gameId, currentLeague, currentMode);
 
@@ -1191,11 +1283,6 @@ function renderTodaysGames() {
 			const visitingName = visitingTeam.querySelector(".name");
 			const homeAbbr = homeTeam.querySelector(".abbr");
 			const visitingAbbr = visitingTeam.querySelector(".abbr");
-			const homeWL = homeTeam.querySelector(".wl");
-			const visitingWL = visitingTeam.querySelector(".wl");
-			const homeScore = homeTeam.querySelector(".score");
-			const visitingScore = visitingTeam.querySelector(".score");
-			const date = clone.querySelector(".date");
 			const gameLabelEl = clone.querySelector(".game-label");
 			const broadcastLabelEl = clone.querySelector(".broadcast-label");
 			const label = g.gameLabel || g.gameSubtype || "";
@@ -1227,76 +1314,14 @@ function renderTodaysGames() {
 			gameLabelEl.textContent = label ? (subLabel ? `${label} – ${subLabel}` : label) : subLabel;
 			broadcastLabelEl.textContent = getBroadcastLabels(g, currentBroadcastRegion, currentLanguage).join(" · ");
 
-			if (isFinal) {
-				// FINAL
-				date.classList.remove("live");
-				date.textContent = t("final");
-				if (checkboxShowRating.checked) {
-					const cachedScore = ratingCache.get(g.gameId);
-					if (cachedScore !== undefined) {
-						date.textContent = formatExcitementRating(cachedScore);
-					} else if (canRefresh() && !scheduleFromCache) {
-						// A schedule refresh can replace the card while its rating is still loading.
-						const cacheKey = getExcitementCacheKey(ratingLeague, g.gameId);
-						let request = pendingRatings.get(cacheKey);
-						if (!request) {
-							request = { gameId: g.gameId, cacheKey };
-							pendingRatings.set(cacheKey, request);
-							pendingExcitementRatings.push(request);
-						}
-						request.element = date;
-						if (!request.waiting) {
-							date.textContent = "…";
-						}
-					}
-				}
-				if (checkboxShowScores.checked) {
-					const h = state.homeScore;
-					const a = state.awayScore;
-					homeScore.textContent = h ?? "";
-					visitingScore.textContent = a ?? "";
-					const hNum = Number(h);
-					const aNum = Number(a);
-					if (Number.isFinite(hNum) && Number.isFinite(aNum)) {
-						homeScore.classList.toggle("lower", hNum < aNum);
-						visitingScore.classList.toggle("lower", aNum < hNum);
-					}
-				} else {
-					renderTeamMetaLabels(g, homeWL, visitingWL, true);
-				}
-			} else if (isLive) {
-				// LIVE
-				date.classList.add("live");
-				date.textContent = getLiveLabel(state.current, t);
-
-				if (checkboxShowScores.checked) {
-					homeScore.textContent = state.homeScore ?? "—";
-					visitingScore.textContent = state.awayScore ?? "—";
-				} else {
-					renderTeamMetaLabels(g, homeWL, visitingWL);
-				}
-			} else {
-				// SCHEDULED
-				date.classList.remove("live");
-				date.textContent = isPostponed ? "PPD" : g.time;
-				renderTeamMetaLabels(g, homeWL, visitingWL);
-			}
-
+			renderGameCardState(card, g, state, pendingExcitementRatings);
 			todayEl.appendChild(clone);
 		});
 	} else {
 		renderEmptyTodayState();
 	}
 
-	hydrateExcitementRatings(pendingExcitementRatings, ratingCache).catch((error) => {
-		console.warn("Excitement ratings could not be hydrated:", error);
-	});
-
-	if (needsPolling) {
-		scoreboard.start(currentLeague);
-	} else {
-		scoreboard.stop();
-	}
+	syncGameFeeds(needsPolling, pendingExcitementRatings);
 }
 
 function formatExcitementRating(score) {
@@ -1509,21 +1534,14 @@ function renderMoreGames() {
 		const visitingTeam = clone.querySelector(".visiting-team");
 		const homeName = homeTeam.querySelector(".name");
 		const visitingName = visitingTeam.querySelector(".name");
-		const homeWL = homeTeam.querySelector(".wl");
-		const visitingWL = visitingTeam.querySelector(".wl");
 		const homeColor = homeTeam.querySelector(".color");
 		const visitingColor = visitingTeam.querySelector(".color");
 		const homeAbbr = homeTeam.querySelector(".abbr");
 		const visitingAbbr = visitingTeam.querySelector(".abbr");
-		const homeScore = homeTeam.querySelector(".score");
-		const visitingScore = visitingTeam.querySelector(".score");
-		const date = clone.querySelector(".date");
 		const gameLabelEl = clone.querySelector(".game-label");
 		const broadcastLabelEl = clone.querySelector(".broadcast-label");
 		const label = (g.gameLabel || "").trim();
 		const subLabel = (g.gameSubLabel || "").trim();
-		const state = getScheduleGameState(g);
-		const { isPostponed, isFinal, isLive } = state;
 
 		const matchupColors = getMatchupColors(g.awayTeam.teamTricode, g.homeTeam.teamTricode, currentLeague);
 
@@ -1542,35 +1560,10 @@ function renderMoreGames() {
 		card.dataset.abbr = `${g.awayTeam.teamTricode}/${g.homeTeam.teamTricode}`;
 		card.dataset.gameId = g.gameId;
 		card.href = getGamePageUrl(g.gameId, currentLeague, currentMode);
-		if (isLive) {
-			date.classList.add("live");
-			date.textContent = getLiveLabel(state.current, t);
-		} else {
-			date.classList.remove("live");
-			date.textContent = isPostponed ? "PPD" : t("scheduledTime", { time: g.time });
-		}
 		gameLabelEl.textContent = label ? subLabel ? `${label} – ${subLabel}` : label : subLabel;
 		broadcastLabelEl.textContent = getBroadcastLabels(g, currentBroadcastRegion, currentLanguage).join(" · ");
 
-		if (isFinal) {
-			const h = state.homeScore;
-			const a = state.awayScore;
-			homeScore.textContent = h ?? "";
-			visitingScore.textContent = a ?? "";
-			const hNum = Number(h);
-			const aNum = Number(a);
-			if (Number.isFinite(hNum) && Number.isFinite(aNum)) {
-				homeScore.classList.toggle("lower", hNum < aNum);
-				visitingScore.classList.toggle("lower", aNum < hNum);
-			}
-		} else if (isLive) {
-			homeScore.textContent = state.homeScore ?? "—";
-			visitingScore.textContent = state.awayScore ?? "—";
-		} else {
-			homeWL.textContent = `${g.homeTeam.wins}-${g.homeTeam.losses}`;
-			visitingWL.textContent = `${g.awayTeam.wins}-${g.awayTeam.losses}`;
-		}
-
+		renderGameCardState(card, g, getScheduleGameState(g));
 		moreEl.appendChild(clone);
 	});
 	filterTeams();
@@ -2005,36 +1998,6 @@ function handlePlayoffBracketData(json) {
 	updateBrackets();
 }
 
-function shouldRerender() {
-	const now = new Date();
-
-	const todayString = getCalendarDayKey(now);
-
-	if (lastCheckedDay !== todayString) {
-		lastCheckedDay = todayString;
-		console.log("New day detected, rerender required.");
-		return true;
-	}
-
-	const gameTimeWindowChanged = games.today.some((g) => {
-		const card = document.querySelector(`[data-game-code="${g.gameCode}"]`);
-		if (!card) return false;
-		const dateEl = card.querySelector(".date");
-
-		const { isLive } = getScheduleGameState(g, now);
-		const isLiveClass = dateEl.classList.contains("live");
-
-		// Rerender if we need to toggle the "live" state
-		return isLive !== isLiveClass;
-	});
-
-	if (gameTimeWindowChanged || shouldPollLiveGames(now) !== scoreboard.running) {
-		console.log("Live state changed by time window, rerender required.");
-		return true;
-	}
-	return false;
-}
-
 async function loadData() {
 	if (loading || document.hidden) {
 		return;
@@ -2134,8 +2097,13 @@ function refreshIfDue() {
 	if (!canRefresh()) {
 		return;
 	}
-	if (shouldRerender()) {
+	if (lastCheckedDay !== getCalendarDayKey(new Date())) {
 		rerenderLocalizedUi();
+	} else {
+		refreshLiveCards();
+	}
+	if (Date.now() > cupHideAt) {
+		resetCupBracket();
 	}
 	if (Date.now() >= refreshAt) {
 		loadData();
@@ -2263,6 +2231,7 @@ function init() {
 	checkboxShowScores.addEventListener("change", () => {
 		localStorage.setItem("nba-spielplan_showScores", checkboxShowScores.checked);
 		renderTodaysGames();
+		renderMoreGames();
 	});
 
 	document.addEventListener("DOMContentLoaded", loadData);
