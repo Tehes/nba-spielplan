@@ -204,14 +204,26 @@ function respondWithCors(data, origin, cacheMaxAge = 0) {
 	return new Response(JSON.stringify(data), { status: 200, headers });
 }
 
-function getFeedHeaders(res) {
-	const headers = { "content-type": "application/json; charset=utf-8" };
-	for (const name of ["cache-control", "last-modified", "etag"]) {
-		if (res.headers.has(name)) {
-			headers[name] = res.headers.get(name);
-		}
+async function getFeedHeaders(res, payload) {
+	// The provider can change meta.time without changing the scoreboard or game.
+	const headers = {
+		"content-type": "application/json; charset=utf-8",
+		etag: await getFeedTag(JSON.stringify(payload)),
+	};
+	if (res.headers.has("last-modified")) {
+		headers["last-modified"] = res.headers.get("last-modified");
 	}
 	return headers;
+}
+
+async function respondWithGameFeed(req, origin, state, kind, gameId = "") {
+	const validator = req.method === "GET" ? req.headers.get("If-None-Match") : null;
+	const { body, status, headers } = await state.getGameFeed(kind, gameId, validator);
+	// Browsers can reuse the body only after checking with the Worker on every poll.
+	return new Response(body, {
+		status,
+		headers: withCors(origin, { ...headers, "cache-control": "private, no-cache" }),
+	});
 }
 
 function compressFeed(body) {
@@ -699,7 +711,20 @@ export class LeagueState extends DurableObject {
 		}
 	}
 
-	async getGameFeed(kind, gameId = "") {
+	async getGameFeed(kind, gameId = "", validator = null) {
+		const feed = await this.#getSharedGameFeed(kind, gameId);
+		// Concurrent callers share the fetch, but each has its own validator.
+		if (feed.status === 200 && validator && feed.headers.etag === validator) {
+			return { ...feed, body: null, status: 304 };
+		}
+		// Existing TEXT rows expire normally. New rows contain gzip BLOBs.
+		if (feed.body instanceof ArrayBuffer) {
+			return { ...feed, body: await decompressFeed(feed.body).text() };
+		}
+		return feed;
+	}
+
+	async #getSharedGameFeed(kind, gameId) {
 		const key = `${kind}:${gameId}`;
 		if (this.pendingFeeds.has(key)) {
 			return this.pendingFeeds.get(key);
@@ -717,9 +742,7 @@ export class LeagueState extends DurableObject {
 				now,
 			);
 			if (cached) {
-				// Existing TEXT rows expire normally. New rows contain gzip BLOBs.
-				const body = typeof cached.body === "string" ? cached.body : await decompressFeed(cached.body).text();
-				return { body, headers: JSON.parse(cached.headers), status: 200, final: true };
+				return { body: cached.body, headers: JSON.parse(cached.headers), status: 200, final: true };
 			}
 		}
 		const pending = this.#loadGameFeed(kind, gameId).then((feed) => {
@@ -731,7 +754,6 @@ export class LeagueState extends DurableObject {
 					}
 				}
 				// Keep the ten-second window shared instead of restarting it in each browser.
-				feed.headers["cache-control"] = "no-store";
 				this.liveFeeds.set(key, { feed, expires: fetchedAt + LIVE_FEED_TTL_MS });
 			}
 			return feed;
@@ -750,7 +772,6 @@ export class LeagueState extends DurableObject {
 			return { status: response.status, body: "Feed unavailable", final: false };
 		}
 		let body = await response.text();
-		const headers = getFeedHeaders(response);
 		const data = JSON.parse(body);
 		const { game, scoreboard } = data;
 		if (kind === "scoreboard") {
@@ -761,6 +782,7 @@ export class LeagueState extends DurableObject {
 			if (finals.length) {
 				this.observeFinals(finals);
 			}
+			const headers = await getFeedHeaders(response, scoreboard);
 			return { status: response.status, body, headers, final: false };
 		}
 		if (
@@ -769,6 +791,7 @@ export class LeagueState extends DurableObject {
 		) {
 			throw new Error(`Invalid ${kind} feed for ${gameId}`);
 		}
+		const headers = await getFeedHeaders(response, game);
 		// Play-by-play has no gameStatus. A period end alone can still lead to overtime.
 		const last = game.actions?.at(-1);
 		const final = boxscore ? game.gameStatus === 3 : last?.actionType === "game" && last.subType === "end";
@@ -777,10 +800,6 @@ export class LeagueState extends DurableObject {
 			const now = Date.now();
 			body = JSON.stringify(data);
 			const gzipBody = await compressFeed(body);
-			// A compact representation can share only a weak validator with the upstream JSON.
-			if (headers.etag?.startsWith('"')) {
-				headers.etag = `W/${headers.etag}`;
-			}
 			this.sql.exec("DELETE FROM gameFeeds WHERE expires <= ?", now);
 			this.sql.exec(
 				"INSERT OR REPLACE INTO gameFeeds (gameId, kind, body, headers, expires) VALUES (?, ?, ?, ?, ?)",
@@ -1143,8 +1162,7 @@ async function routeRequest(req) {
 		}
 
 		if (PATH === "/scoreboard") {
-			const { body, status, headers } = await state.getGameFeed("scoreboard");
-			return new Response(body, { status, headers: withCors(origin, headers) });
+			return await respondWithGameFeed(req, origin, state, "scoreboard");
 		}
 
 		if (PATH.startsWith("/boxscore/") || PATH.startsWith("/playbyplay/")) {
@@ -1160,8 +1178,7 @@ async function routeRequest(req) {
 				});
 			}
 
-			const { body, status, headers } = await state.getGameFeed(kind, gameId);
-			return new Response(body, { status, headers: withCors(origin, headers) });
+			return await respondWithGameFeed(req, origin, state, kind, gameId);
 		}
 
 		return new Response("Not Found", {

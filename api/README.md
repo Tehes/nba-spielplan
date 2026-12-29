@@ -69,9 +69,16 @@ share one fetch. Cache hits do not extend the window, and only the next
 request after expiry fetches new data. Failed requests are never cached.
 
 Visible pages wait 10 seconds after each live refresh before polling again.
-Live responses use `Cache-Control: no-store` to avoid a second browser cache
-window. A final reported by the scoreboard or a game feed clears that game's
+A final reported by the scoreboard or a game feed clears that game's
 live detail entries immediately.
+
+The three feeds use `Cache-Control: private, no-cache`. The browser can
+keep each response but must revalidate it on every poll. It sends
+`If-None-Match` automatically, avoiding a separate CORS preflight. The
+weak `ETag` covers the full `scoreboard` or `game` object, so a change
+to `meta.time` alone leaves it unchanged. A match returns HTTP 304 with
+no body. The browser reuses the saved JSON and the game page still checks
+the box score and play-by-play independently. The offline cache is separate.
 
 ### Completed games
 
@@ -175,3 +182,7 @@ the second pair after the container stops. Both should work without waking
 it. For a newly rated game, the first play-by-play request after backfill
 should also work with the container asleep. During a live game, repeat the
 same request within 10 seconds and check for a single container fetch.
+For each of the three feeds, send the first response's `ETag` as
+`If-None-Match`. Expect 304 with an empty body while the data is unchanged
+and 200 with a new tag after a correction. In browser network tools, leave
+the HTTP cache enabled for this check.
