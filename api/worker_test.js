@@ -33,6 +33,33 @@ function profile(url) {
 	return Response.json({ resultSets: [{ name, headers: ["PLAYER_ID"], rowSet: [[1]] }], extra: "kept" });
 }
 
+function scheduleFixture(gameId, season, away, home) {
+	const fixture = {
+		gameId,
+		gameStatus: 2,
+		gameDateTimeUTC: new Date(Date.now() - 2 * hour).toISOString(),
+		awayTeam: { teamId: Number(away) },
+		homeTeam: { teamId: Number(home) },
+	};
+	env.upstream = (url) => {
+		if (url.hostname === "stats.nba.com") {
+			return profile(url);
+		}
+		if (url.pathname.includes("scheduleLeague")) {
+			return Response.json({ leagueSchedule: { seasonYear: season, gameDates: [{ games: [fixture] }] } });
+		}
+		if (url.pathname.includes("scoreboard")) {
+			return Response.json({ scoreboard: { games: [{ ...fixture, gameStatus: 3 }] } });
+		}
+		if (url.pathname.includes("boxscore")) {
+			return Response.json({ game: { ...fixture, gameStatus: 3 } });
+		}
+		const actions = [{ actionType: "game", subType: "end", period: 4, scoreHome: "100", scoreAway: "98" }];
+		return Response.json({ game: { gameId, actions } });
+	};
+	return fixture;
+}
+
 async function withLeague(run, league = "nba") {
 	const file = await Deno.makeTempFile();
 	const storage = testStorage(file);
@@ -54,9 +81,15 @@ async function withLeague(run, league = "nba") {
 	}) };
 	env.upstream = profile;
 	const finish = () => Promise.all(tasks.splice(0));
+	const originalNow = Date.now;
+	const advance = (ms) => {
+		const now = Date.now() + ms;
+		Date.now = () => now;
+	};
 	try {
-		await run({ storage, state, ctx, calls, finish, tasks });
+		await run({ storage, state, ctx, calls, finish, tasks, advance });
 	} finally {
+		Date.now = originalNow;
 		await finish();
 		Deno.removeSync(file);
 	}
@@ -166,23 +199,151 @@ Deno.test("The schedule backfills ratings without loading any replay-specific fe
 Deno.test("Replay feeds expire independently and only reload on demand", () =>
 	withLeague(async ({ calls, storage, tasks }) => {
 		env.upstream = (url) => url.hostname === "stats.nba.com" ? profile(url) : Response.json(jerseys(game));
-		for (const [path, days] of [
-			[roster, 1], [players, 1], [uniforms, 1], [players.replace("2026-27", "2025-26"), 90],
-		]) {
+		const lifetimes = [
+			[roster, 1],
+			[players, 7],
+			[uniforms, 1],
+			[players.replace("2026-27", "2025-26"), 90],
+			[roster.replace("2026-27", "2025-26"), 90],
+		];
+		for (const [path, days] of lifetimes) {
 			const first = await request(path);
 			const tag = first.headers.get("etag");
 			const [row] = storage.sql.exec("SELECT expires FROM replayFeeds ORDER BY rowid DESC LIMIT 1");
 			assert(tag && Math.abs(row.expires - Date.now() - days * 24 * hour) < 5000, path);
 			const hit = await request(path, "GET", { "If-None-Match": tag });
 			assert(hit.status === 304 && hit.body === null, "Revalidation failed");
+			const expected = path === players ? "public, max-age=900" : "public, max-age=3600";
+			assert([first, hit].every((res) => res.headers.get("cache-control") === expected), path);
 		}
-		assert(calls.length === 4 && tasks.length === 0, "Replay scheduled background work");
+		assert(calls.length === lifetimes.length && tasks.length === 0, "Replay scheduled background work");
 		storage.sql.exec("UPDATE replayFeeds SET expires = 0 WHERE kind = 'roster'");
 		await request(players);
 		await request(uniforms);
-		assert(calls.length === 4 && tasks.length === 0, "Unrelated reads refreshed an expired roster");
+		assert(calls.length === lifetimes.length && tasks.length === 0, "Unrelated reads refreshed an expired roster");
 		await Promise.all([request(roster), request(roster)]);
-		assert(calls.length === 5 && tasks.length === 0, "Expected one shared roster refresh");
+		assert(calls.length === lifetimes.length + 1 && tasks.length === 0, "Expected one shared roster refresh");
+	}));
+
+Deno.test("Live finals shorten just the two teams' current phase once, including across restart and regions", () =>
+	withLeague(async ({ state, ctx, calls, advance, finish }) => {
+		advance(0);
+		const opponent = "1610612748";
+		const fixture = scheduleFixture(game, "2026-27", team, opponent);
+		const other = players.replace(team, opponent);
+		const untouched = [
+			roster,
+			players.replace(team, "1610612741"),
+			players + "&seasonType=Playoffs",
+			players.replace("2026-27", "2025-26"),
+		];
+		const statsCalls = () => calls.filter((req) => req.headers.get("X-Feed-Url").includes("stats.nba.com")).length;
+		await state.getSchedule();
+		await finish();
+		const tag = (await request(players)).headers.get("etag");
+		const headers = { "If-None-Match": tag };
+		for (const path of [other, ...untouched]) {
+			await request(path);
+		}
+		const before = statsCalls();
+		await state.getGameFeed("playbyplay", game);
+		advance(hour / 3);
+		await state.getGameFeed("scoreboard");
+		await state.getGameFeed("boxscore", game);
+		fixture.gameStatus = 3;
+		await state.getSchedule("1");
+		await finish();
+		const restarted = new LeagueState(ctx);
+		env.LEAGUES.getByName = () => restarted;
+		for (const path of [players, other]) {
+			const hit = await request(path, "GET", headers);
+			assert(hit.status === 304 && hit.headers.get("cache-control") === "public, max-age=600", path);
+		}
+		advance(hour / 6);
+		for (const path of untouched) {
+			await request(path);
+		}
+		assert(statsCalls() === before, "Unexpected profile refresh");
+		const refreshed = await Promise.all([request(players, "GET", headers), request(players)]);
+		assert(
+			refreshed[0].status === 304 && refreshed[1].status === 200 && statsCalls() === before + 1,
+			"Expected one shared refresh with independent validators",
+		);
+		await request(other);
+		assert(statsCalls() === before + 2, "Opponent was not refreshed");
+	}));
+
+Deno.test("WNBA schedule-only finals also limit profiles first loaded during the publication delay", () =>
+	withLeague(async ({ state, calls, advance, finish }) => {
+		advance(0);
+		const path = "/players/1611661330?league=wnba&season=2026";
+		const playoffs = path + "&seasonType=Playoffs";
+		const fixture = scheduleFixture("1042600101", "2026", "1611661330", "1611661332");
+		await state.getSchedule();
+		await finish();
+		await request(path);
+		fixture.gameStatus = 3;
+		await state.getSchedule("1");
+		await finish();
+		advance(25 * 60000);
+		const initial = await request(playoffs);
+		assert(initial.headers.get("cache-control") === "public, max-age=300", "Cold profile outlives deadline");
+		const before = calls.length;
+		advance(5 * 60000);
+		await request(path);
+		assert(calls.length === before, "Wrong season phase expired");
+		await request(playoffs);
+		assert(calls.length === before + 1, "Missing playoff refresh");
+		advance(7 * 24 * hour);
+		await request(playoffs);
+		assert(calls.length === before + 2, "Seven-day expiry missing");
+	}, "wnba"));
+
+Deno.test("A preseason final during a Stats fetch cannot pin the old averages for another week", () =>
+	withLeague(async ({ state, advance, finish }) => {
+		advance(0);
+		const path = players + "&seasonType=Pre+Season";
+		const id = "0012600001";
+		scheduleFixture(id, "2026-27", team, "1610612748");
+		await state.getSchedule();
+		await finish();
+		const serve = env.upstream;
+		let release;
+		const waiting = new Promise((resolve) => {
+			release = resolve;
+		});
+		env.upstream = (url) => url.hostname === "stats.nba.com" ? waiting : serve(url);
+		const pending = request(path);
+		await state.getGameFeed("boxscore", id);
+		advance(29 * 60000);
+		release(profile(new URL("https://stats.nba.com/stats/teamplayerdashboard")));
+		const initial = await pending;
+		assert(initial.headers.get("cache-control") === "public, max-age=60", "In-flight profile missed the final");
+		advance(60000);
+		const updated = { resultSets: [{ name: "PlayersSeasonTotals", headers: ["PLAYER_ID"], rowSet: [[2]] }] };
+		env.upstream = () => Response.json(updated);
+		const fresh = await request(path, "GET", { "If-None-Match": initial.headers.get("etag") });
+		assert(fresh.status === 200 && fresh.headers.get("etag") !== initial.headers.get("etag"), "Old ETag reused");
+	}));
+
+Deno.test("Upgrading a stored schedule only expires profiles for newly completed games", () =>
+	withLeague(async ({ state, storage, advance, finish }) => {
+		advance(0);
+		const oldId = "0012600001";
+		const id = "0012600002";
+		const path = players + "&seasonType=Pre+Season";
+		storage.kv.put("timing", { openIds: [id], pending: [], regionCode: "1", expires: 0 });
+		await request(path);
+		const fixture = scheduleFixture(oldId, "2026-27", team, "1610612748");
+		fixture.gameStatus = 3;
+		await state.getSchedule();
+		await finish();
+		const expires = () => storage.sql.exec("SELECT expires FROM replayFeeds")[0].expires;
+		assert(expires() === Date.now() + 7 * 24 * hour, "Replayed a known final");
+		fixture.gameId = id;
+		await state.getSchedule("1");
+		await finish();
+		assert(expires() === Date.now() + hour / 2, "Missed a new final");
 	}));
 
 Deno.test("A preview cannot pin provisional jerseys for the final replay", () =>

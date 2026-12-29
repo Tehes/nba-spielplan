@@ -72,6 +72,9 @@ const ODDS_TTL_MS = 15 * 60 * 1000;
 const LIVE_FEED_TTL_MS = 10_000;
 const FINAL_GAME_TTL_MS = 24 * HOUR_MS;
 const DAY_MS = 24 * HOUR_MS;
+const PLAYER_TTL_MS = 7 * DAY_MS;
+const PLAYER_REFRESH_DELAY_MS = 30 * 60 * 1000;
+const PLAYER_HTTP_TTL_SECONDS = 15 * 60;
 
 const teams = JSON.parse(teamsJson);
 
@@ -98,6 +101,8 @@ function getSeasonContext(scheduleJson) {
 	const now = Date.now();
 	let nextStart = Infinity;
 	const openIds = [];
+	const openGames = {};
+	const recentFinals = [];
 	let hasGames = false;
 	let finals = 0;
 	for (const date of dates) {
@@ -109,12 +114,17 @@ function getSeasonContext(scheduleJson) {
 			hasGames = true;
 			if (game.gameStatus === 3) {
 				finals++;
+				if (start > now - PLAYER_TTL_MS) {
+					recentFinals.push(game);
+				}
 			} else if (game.postponedStatus !== "Y" && game.gameStatusText !== "PPD") {
 				// Ignore abandoned fixtures, but keep checking games still marked live.
 				if (game.gameStatus === 2 || start > now - 24 * HOUR_MS) {
 					nextStart = Math.min(nextStart, start);
 					if (start <= now + SCHEDULE_LOOKAHEAD_MS) {
 						openIds.push(game.gameId);
+						// A final play-by-play includes the game ID but may lack both team IDs.
+						openGames[game.gameId] = [game.awayTeam?.teamId, game.homeTeam?.teamId];
 					}
 				}
 			}
@@ -127,7 +137,8 @@ function getSeasonContext(scheduleJson) {
 		: end > now
 		? end
 		: now + FINAL_RETRY_MS;
-	return { candidateSeason: getScheduleSeason(scheduleJson), hasGames, expires, finals, openIds };
+	const candidateSeason = getScheduleSeason(scheduleJson);
+	return { candidateSeason, hasGames, expires, finals, openIds, openGames, recentFinals };
 }
 
 // The feed service is private. All callers use the same instance, including background batches.
@@ -596,7 +607,8 @@ async function respondWithReplay(req, url, origin, league, kind, id) {
 		}
 		if (feed.etag) {
 			const remaining = Math.max(0, Math.floor((feed.expires - Date.now()) / 1000));
-			headers["Cache-Control"] = `public, max-age=${Math.min(3600, remaining)}`;
+			const limit = feed.currentPlayers ? PLAYER_HTTP_TTL_SECONDS : 3600;
+			headers["Cache-Control"] = `public, max-age=${Math.min(limit, remaining)}`;
 			headers.ETag = feed.etag;
 		}
 		return new Response(feed.body, { status: feed.status, headers });
@@ -724,10 +736,41 @@ export class LeagueState extends DurableObject {
 			if (kv.get("finals") !== context.finals) {
 				kv.put("finals", context.finals);
 			}
-			const { openIds } = context;
-			const pending = (kv.get("timing")?.pending ?? []).filter((id) => openIds.includes(id));
-			const expires = pending.length ? Date.now() + FINAL_RETRY_MS : context.expires;
-			kv.put("timing", { expires, openIds, pending, regionCode });
+			const { openIds, openGames, recentFinals } = context;
+			const last = kv.get("timing");
+			const pending = (last?.pending ?? []).filter((id) => openIds.includes(id));
+			const now = Date.now();
+			const expires = pending.length ? now + FINAL_RETRY_MS : context.expires;
+			const timing = {
+				season,
+				expires,
+				openIds,
+				openGames,
+				pending,
+				regionCode,
+				playerFinals: {},
+				playerRefresh: {},
+			};
+			if (last?.season === season) {
+				timing.playerRefresh = last.playerRefresh;
+				for (const [id, seen] of Object.entries(last.playerFinals)) {
+					if (seen > now - PLAYER_TTL_MS) {
+						timing.playerFinals[id] = seen;
+					}
+				}
+			}
+			for (const game of recentFinals) {
+				// On upgrade, results outside the previous live window are already known.
+				if (last && !last.season && !last.openIds.includes(game.gameId)) {
+					timing.playerFinals[game.gameId] = now;
+					continue;
+				}
+				this.#recordPlayerFinal(timing, game.gameId, [game.awayTeam?.teamId, game.homeTeam?.teamId]);
+			}
+			for (const id of pending) {
+				this.#recordPlayerFinal(timing, id, openGames[id]);
+			}
+			kv.put("timing", timing);
 			return { season, finals: context.finals, expires, body, etag, gzipBody };
 		});
 		// Unchanged client copies need neither decompression nor an RPC body.
@@ -752,10 +795,40 @@ export class LeagueState extends DurableObject {
 		}
 		const added = gameIds.filter((id) => timing.openIds.includes(id) && !timing.pending.includes(id));
 		if (added.length) {
+			for (const id of added) {
+				if (timing.openGames?.[id]) {
+					this.#recordPlayerFinal(timing, id, timing.openGames[id]);
+				}
+			}
 			timing.pending.push(...added);
 			timing.expires = 0;
 			kv.put("timing", timing);
 		}
+	}
+
+	#recordPlayerFinal(timing, gameId, teamIds) {
+		// Live feeds and both schedule regions can report the same result at different times.
+		if (timing.playerFinals[gameId] || !teamIds.every((id) => /^\d{10}$/.test(id))) {
+			return;
+		}
+		const now = Date.now();
+		timing.playerFinals[gameId] = now;
+		// The third digit identifies the phase in both leagues. Cup and play-in use regular season profiles.
+		const seasonType = gameId[2] === "1" ? "Pre Season" : gameId[2] === "4" ? "Playoffs" : "Regular Season";
+		const refreshAt = now + PLAYER_REFRESH_DELAY_MS;
+		for (const id of teamIds) {
+			timing.playerRefresh[`${id}:${seasonType}`] = refreshAt;
+		}
+		this.sql.exec(
+			`UPDATE replayFeeds SET expires = ? WHERE kind = 'players' AND id IN (?, ?) AND season = ?
+			AND seasonType = ? AND expires > ?`,
+			refreshAt,
+			String(teamIds[0]),
+			String(teamIds[1]),
+			timing.season,
+			seasonType,
+			refreshAt,
+		);
 	}
 
 	#nextCheck() {
@@ -805,6 +878,9 @@ export class LeagueState extends DurableObject {
 
 	async getReplayFeed(query, validator) {
 		const { kind, id, season, seasonType } = query;
+		const active = season && this.ctx.storage.kv.get("season");
+		const historic = active && getSeasonStartYear(season) < getSeasonStartYear(active);
+		const currentPlayers = kind === "players" && !historic;
 		const now = Date.now();
 		const [cached] = this.sql.exec(
 			`SELECT body, contentType, etag, expires FROM replayFeeds
@@ -815,23 +891,24 @@ export class LeagueState extends DurableObject {
 		if (!feed) {
 			const key = `${kind}:${id}:${season}:${seasonType}`;
 			if (!this.pendingFeeds.has(key)) {
-				const pending = this.#loadReplay(query).finally(() => this.pendingFeeds.delete(key));
+				const pending = this.#loadReplay(query, historic).finally(() => this.pendingFeeds.delete(key));
 				this.pendingFeeds.set(key, pending);
 			}
 			feed = await this.pendingFeeds.get(key);
 		}
 		if (feed.etag && validator && feed.etag === asWeakETag(validator)) {
-			return { status: 304, body: null, etag: feed.etag, expires: feed.expires };
+			return { status: 304, body: null, etag: feed.etag, expires: feed.expires, currentPlayers };
 		}
 		if (cached) {
 			const body = season ? await decompressFeed(cached.body).arrayBuffer() : cached.body;
-			return { ...cached, body, status: body === null ? 204 : 200 };
+			return { ...cached, body, status: body === null ? 204 : 200, currentPlayers };
 		}
-		return feed;
+		return { ...feed, currentPlayers };
 	}
 
-	async #loadReplay(query) {
+	async #loadReplay(query, historic) {
 		const { kind, id, season, seasonType } = query;
+		const started = Date.now();
 		const uniforms = kind === "uniforms";
 		const url = uniforms
 			? `https://lockervision.${this.league.id}.com/api/GetUniformDetails?game_Id=${id}`
@@ -868,15 +945,21 @@ export class LeagueState extends DurableObject {
 			if (!Array.isArray(rows?.headers) || !Array.isArray(rows.rowSet)) {
 				return { status: 200, contentType, body };
 			}
-			const active = this.ctx.storage.kv.get("season");
-			const historic = active && getSeasonStartYear(season) < getSeasonStartYear(active);
-			ttl = historic ? 90 * DAY_MS : DAY_MS;
+			ttl = historic ? 90 * DAY_MS : kind === "players" ? PLAYER_TTL_MS : DAY_MS;
 		}
 
 		const etag = body === null ? null : await getFeedTag(body);
 		const stored = uniforms ? body : await compressFeed(body);
 		const now = Date.now();
-		const expires = now + ttl;
+		let expires = now + ttl;
+		if (kind === "players") {
+			// A cold or in-flight fetch during the publication delay must also expire at its end.
+			const timing = this.ctx.storage.kv.get("timing");
+			const refreshAt = timing?.playerRefresh?.[`${id}:${seasonType}`];
+			if (timing?.season === season && refreshAt > started) {
+				expires = Math.min(expires, refreshAt);
+			}
+		}
 		const feed = { status: body === null ? 204 : 200, body, contentType, etag, expires };
 		if (uniforms) {
 			// A direct preview must not pin a provisional jersey selection for the final replay.

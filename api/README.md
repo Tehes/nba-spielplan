@@ -124,19 +124,34 @@ that response and persists only the normalized fields or a missing-data marker.
 
 Each league has a separate SQLite `replayFeeds` table. Profiles are keyed by
 resource, team and season, plus season type for players. Uniforms use the game
-ID. Profiles use gzip and uniforms use JSON. Expiry is fixed at fetch time.
-The next write removes expired entries. Successful records have a weak ETag
-and up to one hour of HTTP freshness, capped by the remaining lifetime.
+ID. Profiles use gzip and uniforms use JSON. Reads never extend expiry.
+The next write removes expired entries. Successful records have a weak ETag.
+HTTP freshness is capped at 15 minutes for current player statistics and
+one hour for other records, always limited to the remaining cache lifetime.
 A matching `If-None-Match` returns 304 without decompression. Missing uniforms
 and errors are sent with `no-store`. Technical errors never replace good data.
 
 | Data | Maximum age |
 | --- | --- |
 | Current roster | 24 hours |
-| Current player statistics | 24 hours |
+| Current player statistics | 7 days, shortened to 30 minutes after a new final for that team and phase |
 | Season older than the stored active season at fetch time | 90 days |
 | Normalized uniforms | 24 hours |
 | Missing uniforms | 1 hour |
+
+The schedule tracks the teams in upcoming games so a final reported by
+the scoreboard, box score or play-by-play can shorten both teams' deadlines.
+The schedule also catches results missed by the live feeds. The first
+observation starts a 30-minute wait for Stats to publish the new averages.
+Repeated reports across feeds and regions do not restart the wait. Profiles
+first fetched during that window or still loading at the final share the
+same deadline. An earlier expiry still applies.
+
+Preseason and playoff results affect their respective profiles. Regular
+season, Cup and play-in games use the regular season profile. A final
+leaves rosters, other phases, other teams and past seasons untouched.
+The Worker retains recent game IDs and team deadlines across restarts.
+Marking a final only updates local storage and never starts the container.
 
 Only a direct request for a missing or expired entry fetches that resource.
 Concurrent requests for the same entry share the fetch. No replay route
