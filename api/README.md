@@ -25,6 +25,12 @@ its active season, scores and Top 10. A backfill request queues up to eight
 missing games. Ratings expire after 365 days. The next backfill removes expired
 rows. Preserve the Worker name, class and object names across deployments.
 
+The Worker checks the active season whenever it fetches a schedule for
+`/schedule` or `/backfill-excitement`. Other requests reuse the stored season
+across restarts and fetch a schedule only if the season is missing. A new
+season becomes active once its schedule contains a game with an ID and a
+valid start time.
+
 On 2026-12-28 the Worker computed 24 NBA ratings and imported 453 more
 from the legacy backend. All 477 scores and the Top 10 matched for 2026-27.
 The WNBA 2027 season had no eligible games. There is no ongoing sync.

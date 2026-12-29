@@ -61,7 +61,6 @@ const TOP_EXCITEMENT_MAX_ITEMS = 10;
 const TOP_EXCITEMENT_MIN_AGE_MS = 6 * 60 * 60 * 1000;
 const TOP_EXCITEMENT_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 
-const SEASON_CONTEXT_TTL_MS = 60 * 1000;
 const teams = JSON.parse(teamsJson);
 
 function getSeasonStartYear(season) {
@@ -82,10 +81,10 @@ function getPreviousSeason(season) {
 	return String(startYear - 1);
 }
 
-function hasScheduleGames(scheduleJson) {
+function getSeasonContext(scheduleJson) {
 	const dates = scheduleJson?.leagueSchedule?.gameDates ?? [];
 
-	return dates.some((date) => {
+	const hasGames = dates.some((date) => {
 		return (date.games ?? []).some((game) => {
 			const gameDate = new Date(game?.gameDateTimeUTC);
 			return typeof game?.gameId === "string" &&
@@ -93,26 +92,7 @@ function hasScheduleGames(scheduleJson) {
 				!Number.isNaN(gameDate.getTime());
 		});
 	});
-}
-
-function updateSeason(kv, schedule) {
-	const candidateSeason = getScheduleSeason(schedule);
-	const candidateStartYear = getSeasonStartYear(candidateSeason);
-	if (!Number.isInteger(candidateStartYear)) {
-		throw new Error("Season year missing in schedule response");
-	}
-
-	const storedSeason = kv.get("season");
-	let season = storedSeason;
-	if (hasScheduleGames(schedule) && (!season || candidateStartYear >= getSeasonStartYear(season))) {
-		season = candidateSeason;
-	} else if (!season) {
-		season = getPreviousSeason(candidateSeason);
-	}
-	if (season !== storedSeason) {
-		kv.put("season", season);
-	}
-	return season;
+	return { candidateSeason: getScheduleSeason(scheduleJson), hasGames };
 }
 
 // The feed service is private. All callers use the same instance, including background batches.
@@ -457,18 +437,41 @@ export class LeagueState extends DurableObject {
 			PRIMARY KEY (season, gameId)
 		)`);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON games(expires)");
-		this.cachedAt = 0;
+		this.pendingSchedule = null;
 		this.processing = false;
 	}
 
-	async getSeason() {
-		if (Date.now() - this.cachedAt < SEASON_CONTEXT_TTL_MS) {
-			return this.ctx.storage.kv.get("season");
+	updateSeason({ candidateSeason, hasGames }) {
+		const candidateStartYear = getSeasonStartYear(candidateSeason);
+		if (!Number.isInteger(candidateStartYear)) {
+			throw new Error("Season year missing in schedule response");
 		}
-		const schedule = await fetchUpstream(getScheduleUrl(this.league));
-		const season = updateSeason(this.ctx.storage.kv, schedule);
-		this.cachedAt = Date.now();
+
+		const kv = this.ctx.storage.kv;
+		const storedSeason = kv.get("season");
+		let season = storedSeason;
+		if (hasGames && (!season || candidateStartYear >= getSeasonStartYear(season))) {
+			season = candidateSeason;
+		} else if (!season) {
+			season = getPreviousSeason(candidateSeason);
+		}
+		if (season !== storedSeason) {
+			kv.put("season", season);
+		}
 		return season;
+	}
+
+	#loadSchedule() {
+		this.pendingSchedule ??= fetchUpstream(getScheduleUrl(this.league))
+			.then((schedule) => ({ schedule, season: this.updateSeason(getSeasonContext(schedule)) }))
+			.finally(() => {
+				this.pendingSchedule = null;
+			});
+		return this.pendingSchedule;
+	}
+
+	async getSeason() {
+		return this.ctx.storage.kv.get("season") ?? (await this.#loadSchedule()).season;
 	}
 
 	async topExcitement(limit) {
@@ -523,9 +526,7 @@ export class LeagueState extends DurableObject {
 
 	async backfillExcitement() {
 		const league = this.league;
-		const schedule = await fetchUpstream(getScheduleUrl(league));
-		const season = updateSeason(this.ctx.storage.kv, schedule);
-		this.cachedAt = Date.now();
+		const { schedule, season } = await this.#loadSchedule();
 		const eligible = season === getScheduleSeason(schedule) ? getTopExcitementEligibleGames(schedule, league) : [];
 		this.sql.exec("DELETE FROM games WHERE expires <= ?", Date.now());
 		const rows = this.sql.exec("SELECT gameId FROM games WHERE season = ?", season);
@@ -746,7 +747,16 @@ async function routeRequest(req) {
 		const state = env.LEAGUES.getByName(league.id);
 		// --- /schedule: fetch fresh ---
 		if (PATH === "/schedule") {
-			return await proxyWithCors(getScheduleUrl(league, getBroadcastRegionCode(url)), origin);
+			const response = await proxyWithCors(getScheduleUrl(league, getBroadcastRegionCode(url)), origin);
+			if (response.ok) {
+				try {
+					const schedule = await response.clone().json();
+					await state.updateSeason(getSeasonContext(schedule));
+				} catch (error) {
+					console.warn("[season update failed]", league.id, error);
+				}
+			}
+			return response;
 		}
 
 		if (PATH === "/odds") {
