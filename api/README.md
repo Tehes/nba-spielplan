@@ -8,8 +8,8 @@ The Cloudflare Worker at https://nba-spielplan.tehes.workers.dev runs
 
 One `FeedContainer` Durable Object starts the private [Deno service](container.js)
 on demand. Its image includes the pinned impit client and its Linux binary.
-The service only accepts feed URLs from the Worker for the NBA and WNBA CDNs
-and the NBA stats host. Concurrent reads of the same URL share one request.
+The service only accepts feed URLs from the Worker for the NBA and WNBA CDNs,
+the NBA stats host and both LockerVision hosts. Concurrent reads of the same URL share one request.
 The container can stop after 90 seconds of inactivity.
 
 The Worker normalizes standings and odds, handles missing brackets and
@@ -21,7 +21,7 @@ using the old URL. The Worker has no dependency on that deployment.
 
 `LeagueState` keeps the following entries in its SQLite-backed key-value store.
 Requests for the same entry share a refresh. Only a request for missing or
-expired data triggers a refresh. There are no scheduled container starts.
+expired data can start the container. There are no scheduled container starts.
 
 | Data | When to check again on demand |
 | --- | --- |
@@ -96,6 +96,55 @@ be served, even on errors. The next final feed write removes expired rows.
 Game details, on-demand ratings and backfill share cached and in-flight play-by-play
 requests. Incomplete play-by-play leaves the game eligible for a later batch.
 
+## Hoops Replay
+
+The three additional routes accept GET and OPTIONS from `https://tehes.github.io`,
+`https://nba-spielplan.de` and `http://127.0.0.1:5500`. Use `league=nba` (default)
+or `league=wnba`. IDs contain exactly ten digits, including leading zeros.
+Team requests require `season=2026-27` for the NBA (consecutive years) or
+`season=2026` for the WNBA (one year). The requested season is independent
+of the active schedule. Invalid input returns 400 before any feed request.
+
+| Route | Response |
+| --- | --- |
+| `/roster/:teamId` | Full NBA Stats `commonteamroster` response, including `CommonTeamRoster` |
+| `/players/:teamId` | Full `teamplayerdashboard` response with Base / PerGame stats. Optional `seasonType` accepts `Regular Season` (default), `Pre Season` or `Playoffs` |
+| `/uniforms/:gameId` | Game ID must start with `00` for NBA or `10` for WNBA. Returns `gameId`, `league`, `source: "lockervision"` and `home` and `away` objects with `teamId`, `edition`, `shirt` and `ink` |
+
+Stats preserves the upstream HTTP status, content type and body. Transport
+errors return 502. The container requests LockerVision with its own league
+origin and referer, same-origin fetch metadata, XMLHttpRequest header and a
+fresh base64 `refHeader` containing the website ID and UTC date (DD/MM/YYYY).
+Missing games (204, 404 or a null result) and incomplete uniforms return
+an empty 204. A mismatched game, duplicate teams or failed lookup returns 502.
+LockerVision marks the source response `no-store`. The application discards
+that response and persists only the normalized fields or a missing-data marker.
+
+### On-demand replay cache
+
+Each league has a separate SQLite `replayFeeds` table. Profiles are keyed by
+resource, team and season, plus season type for players. Uniforms use the game
+ID. Profiles use gzip and uniforms use JSON. Expiry is fixed at fetch time.
+The next write removes expired entries. Successful records have a weak ETag
+and up to one hour of HTTP freshness, capped by the remaining lifetime.
+A matching `If-None-Match` returns 304 without decompression. Missing uniforms
+and errors are sent with `no-store`. Technical errors never replace good data.
+
+| Data | Maximum age |
+| --- | --- |
+| Current roster | 24 hours |
+| Current player statistics | 24 hours |
+| Season older than the stored active season at fetch time | 90 days |
+| Normalized uniforms | 24 hours |
+| Missing uniforms | 1 hour |
+
+Only a direct request for a missing or expired entry fetches that resource.
+Concurrent requests for the same entry share the fetch. No replay route
+schedules background work or requests a schedule. The ratings backfill
+continues to load only play-by-play. Games still marked open in the stored
+schedule's short-term tracking window can be previewed, but SQLite only
+retains their uniforms once a live feed or the schedule confirms the final.
+
 ## Ratings
 
 Each league uses a separate SQLite-backed `LeagueState` Durable Object for
@@ -120,8 +169,8 @@ Preseason games and the NBA Cup final keep their scores outside the ranking.
 When the scoreboard confirms a final first, the next eligible background
 batch can add the ranking record using the stored score.
 
-After a successful foreground container
-fetch, the league can process up to 15 missing ratings in the background.
+After a successful foreground fetch for the schedule, standings, brackets, odds
+or game feeds, the league can process up to 15 missing ratings in the background.
 Cache hits never trigger a batch. Only one batch per league can run at a time.
 Games qualify as soon as the fresh stored schedule marks them as final.
 The batch shares cached and pending play-by-play with visitors and only
@@ -186,8 +235,18 @@ local files, including uncommitted changes.
 
 ## Verification
 
+Run the offline replay tests with Deno and the system SQLite CLI. The test
+import map substitutes the Cloudflare bindings, unused team data and impit.
+The tests exercise the Worker and container handlers with temporary databases.
+
+```sh
+deno test --no-lock --node-modules-dir=none --import-map=api/test-imports.json --allow-run=sqlite3 --allow-write api/worker_test.js
+```
+
 Run the checks from the repository root. Health checks alone do not start
-the container. Regular feed requests can also fill in missing ratings.
+the container. Schedule and game feed requests can also fill in missing ratings.
+The live checks include both leagues, known
+LockerVision games, profile result sets, CORS and conditional replay requests.
 
 ```sh
 deno run --no-lock --allow-net=nba-spielplan.tehes.workers.dev api/check-worker.js

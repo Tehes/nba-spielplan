@@ -10,13 +10,42 @@ async function check(path, options = {}, expected = 200) {
 		throw new Error(`${path} returned HTTP ${response.status} instead of ${expected}`);
 	}
 	const allowed = response.headers.get("Access-Control-Allow-Origin");
-	if (allowed !== (expected === 403 ? null : origin)) {
+	if (allowed !== (expected === 403 ? null : options.headers?.Origin ?? origin)) {
 		throw new Error(`Unexpected CORS origin on ${path}`);
 	}
 	if (expected === 200) {
 		return await response.json();
 	}
 	await response.body?.cancel();
+}
+
+async function checkReplay(league, team, season, game) {
+	const headers = { Origin: "https://tehes.github.io" };
+	const query = `?league=${league}&season=${season}`;
+	for (const [path, name] of [
+		[`/roster/${team}${query}`, "CommonTeamRoster"],
+		[`/players/${team}${query}&seasonType=Regular+Season`, "PlayersSeasonTotals"],
+		[`/uniforms/${game}?league=${league}`, null],
+	]) {
+		const response = await fetch(base + path, { headers });
+		const tag = response.headers.get("etag");
+		if (response.status !== 200 || !tag || response.headers.get("access-control-allow-origin") !== headers.Origin) {
+			throw new Error(`Invalid replay response for ${path} (HTTP ${response.status})`);
+		}
+		const data = await response.json();
+		if (name) {
+			const rows = data.resultSets.find((set) => set.name === name);
+			if (!rows?.headers.includes("PLAYER_ID") || !rows.rowSet.length) {
+				throw new Error(`Missing ${name} data`);
+			}
+		} else if (
+			data.gameId !== game || data.league !== league || data.source !== "lockervision" ||
+			data.home.teamId === data.away.teamId || !data.home.shirt || !data.away.shirt
+		) {
+			throw new Error(`Invalid uniforms for ${game}`);
+		}
+		await check(path, { headers: { ...headers, "If-None-Match": tag } }, 304);
+	}
 }
 
 async function checkLeague(league) {
@@ -82,6 +111,13 @@ async function main() {
 	await check("/istbracket?league=wnba", {}, 400);
 	await check("/odds?league=wnba", {}, 400);
 	await check("/missing", {}, 404);
+	await check("/roster/1610612738?season=2026-28", {}, 400);
+	await check("/players/1611661330?league=wnba&season=2026&seasonType=invalid", {}, 400);
+	await check("/uniforms/1022600001", {}, 400);
+	await check("/uniforms/1022600001?league=wnba", { method: "POST" }, 405);
+	await check("/uniforms/1022600001", { method: "OPTIONS", headers: { Origin: "http://127.0.0.1:5500" } }, 204);
+	await checkReplay("nba", "1610612738", "2026-27", "0022600110");
+	await checkReplay("wnba", "1611661330", "2026", "1022600001");
 	await checkLeague("nba");
 	await checkLeague("wnba");
 	const cup = await check("/istbracket");

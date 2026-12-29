@@ -1,13 +1,17 @@
 import { Impit } from "npm:impit@0.14.8";
 
-const hosts = new Set(["cdn.nba.com", "cdn.wnba.com", "stats.nba.com"]);
+const lockerHosts = new Set(["lockervision.nba.com", "lockervision.wnba.com"]);
+const hosts = new Set(["cdn.nba.com", "cdn.wnba.com", "stats.nba.com", ...lockerHosts]);
+// Public LockerVision website identifier, combined with the UTC date on each request.
+const LOCKER_VISION_REF = "71a3fa62-64c0-4edf-ad80-60e0772a7474";
 const client = new Impit({ browser: "chrome151", timeout: 16000 });
 const pending = new Map();
 
-async function loadFeed(url) {
+function getUpstreamHeaders(url) {
 	const isStats = url.hostname === "stats.nba.com";
 	const wnba = url.hostname === "cdn.wnba.com" || (isStats && url.searchParams.get("LeagueID") === "10");
-	const origin = wnba ? "https://www.wnba.com" : "https://www.nba.com";
+	const locker = lockerHosts.has(url.host);
+	const origin = locker ? url.origin : wnba ? "https://www.wnba.com" : "https://www.nba.com";
 	const headers = {
 		"Accept": "application/json, text/plain, */*",
 		"Accept-Encoding": "gzip, deflate, br",
@@ -21,9 +25,27 @@ async function loadFeed(url) {
 	if (isStats) {
 		headers["x-nba-stats-origin"] = "stats";
 		headers["x-nba-stats-token"] = "true";
+	} else if (locker) {
+		const date = new Date().toISOString().slice(0, 10).split("-").reverse().join("/");
+		headers["Sec-Fetch-Site"] = "same-origin";
+		headers["X-Requested-With"] = "XMLHttpRequest";
+		headers.refHeader = btoa(`${LOCKER_VISION_REF}_${date}`);
 	}
+	return headers;
+}
 
-	const response = await client.fetch(url.href, { headers });
+async function loadFeed(url) {
+	const response = await client.fetch(url.href, { headers: getUpstreamHeaders(url) });
+	const profile = ["/stats/commonteamroster", "/stats/teamplayerdashboard"].includes(url.pathname);
+	if (url.host === "stats.nba.com" && profile) {
+		// The replay API forwards Stats errors with their original status, content type and body.
+		const headers = { "Content-Type": response.headers.get("content-type") || "application/json; charset=utf-8" };
+		const body = [204, 205, 304].includes(response.status) ? null : await response.arrayBuffer();
+		return { status: response.status, headers, body };
+	}
+	if (lockerHosts.has(url.host) && response.status === 204) {
+		return { status: 204, body: null };
+	}
 	if (!response.ok) {
 		await response.body?.cancel();
 		return { status: response.status, body: null };
@@ -40,7 +62,7 @@ async function loadFeed(url) {
 	return { status: response.status, headers: responseHeaders, body };
 }
 
-async function handleRequest(request) {
+export async function handleRequest(request) {
 	const path = new URL(request.url).pathname;
 	if (path === "/ready") {
 		return new Response(null, { status: 204 });
@@ -63,8 +85,10 @@ async function handleRequest(request) {
 		return new Response(body, { status, headers });
 	} catch (error) {
 		console.error("Feed request failed", url.href, error);
-		return new Response(null, { status: 502 });
+		return new Response(null, { status: 502, headers: { "X-Feed-Error": "1" } });
 	}
 }
 
-Deno.serve({ port: 8080 }, handleRequest);
+if (import.meta.main) {
+	Deno.serve({ port: 8080 }, handleRequest);
+}

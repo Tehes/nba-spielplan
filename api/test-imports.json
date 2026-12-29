@@ -1,0 +1,7 @@
+{
+	"imports": {
+		"cloudflare:workers": "./test-runtime.js",
+		"../data/teams.json": "./test-runtime.js",
+		"npm:impit@0.14.8": "./test-runtime.js"
+	}
+}

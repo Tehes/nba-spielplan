@@ -71,6 +71,7 @@ const FEED_FALLBACK_MS = 24 * HOUR_MS;
 const ODDS_TTL_MS = 15 * 60 * 1000;
 const LIVE_FEED_TTL_MS = 10_000;
 const FINAL_GAME_TTL_MS = 24 * HOUR_MS;
+const DAY_MS = 24 * HOUR_MS;
 
 const teams = JSON.parse(teamsJson);
 
@@ -483,6 +484,128 @@ function selectTopExcitementBatch(eligibleGames, cachedGameIds, now = new Date()
 		.slice(0, TOP_EXCITEMENT_BATCH_SIZE);
 }
 
+// === Hoops Replay ===
+function getProfileUrl(league, { kind, id, season, seasonType }) {
+	const params = new URLSearchParams({ LeagueID: league.leagueId, Season: season, TeamID: id });
+	if (kind === "roster") {
+		return `https://stats.nba.com/stats/commonteamroster?${params}`;
+	}
+	const filters = {
+		DateFrom: "", DateTo: "", GameSegment: "", ISTRound: "", LastNGames: "0", Location: "",
+		MeasureType: "Base", Month: "0", OpponentTeamID: "0", Outcome: "", PORound: "0", PaceAdjust: "N",
+		PerMode: "PerGame", Period: "0", PlusMinus: "N", Rank: "N", SeasonSegment: "", SeasonType: seasonType,
+		ShotClockRange: "", VsConference: "", VsDivision: "",
+	};
+	for (const [key, value] of Object.entries(filters)) {
+		params.set(key, value);
+	}
+	return `https://stats.nba.com/stats/teamplayerdashboard?${params}`;
+}
+
+function normalizeUniform(uniform) {
+	if (
+		!Number.isSafeInteger(uniform?.teamId) || !/^\d{10}$/.test(String(uniform.teamId)) ||
+		!/^#[\da-f]{6}$/i.test(uniform.bG_Color) || !/^#[\da-f]{6}$/i.test(uniform.text_Color)
+	) {
+		return null;
+	}
+	return {
+		teamId: uniform.teamId,
+		edition: typeof uniform.edition_Name === "string" ? uniform.edition_Name.trim() : null,
+		shirt: uniform.bG_Color.toLowerCase(),
+		ink: uniform.text_Color.toLowerCase(),
+	};
+}
+
+async function readUniforms(res, gameId, leagueId) {
+	if (res.status === 204 || res.status === 404) {
+		await res.body?.cancel();
+		return null;
+	}
+	if (!res.ok) {
+		await res.body?.cancel();
+		throw new Error(`LockerVision returned HTTP ${res.status}`);
+	}
+	const data = await res.json();
+	// Unknown games can return HTTP 200 with null gameId and empty uniform records.
+	if (data === null || data.gameId === null) {
+		return null;
+	}
+	if (data.gameId !== gameId) {
+		throw new Error("LockerVision returned a different or missing gameId");
+	}
+	const home = normalizeUniform(data.homeTeamUniform);
+	const away = normalizeUniform(data.awayTeamUniform);
+	if (!home || !away) {
+		return null;
+	}
+	if (home.teamId === away.teamId) {
+		throw new Error("LockerVision returned duplicate team IDs");
+	}
+	return { gameId, league: leagueId, source: "lockervision", home, away };
+}
+
+function replayError(origin, status, message) {
+	return new Response(message, {
+		status,
+		headers: withCors(origin, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" }),
+	});
+}
+
+async function respondWithReplay(req, url, origin, league, kind, id) {
+	if (req.method !== "GET") {
+		const response = replayError(origin, 405, "Method Not Allowed");
+		response.headers.set("Allow", "GET, OPTIONS");
+		return response;
+	}
+	if (!league) {
+		return replayError(origin, 400, "Invalid league");
+	}
+	const query = { kind, id, season: "", seasonType: "" };
+	if (kind === "uniforms") {
+		if (!/^\d{10}$/.test(id) || !id.startsWith(league.leagueId)) {
+			return replayError(origin, 400, "Invalid gameId for league");
+		}
+	} else {
+		if (!/^\d{10}$/.test(id)) {
+			return replayError(origin, 400, "Invalid teamId");
+		}
+		query.season = url.searchParams.get("season") || "";
+		const match = /^(\d{4})-(\d{2})$/.exec(query.season);
+		const wnba = league.id === "wnba";
+		const valid = wnba
+			? /^\d{4}$/.test(query.season)
+			: match && Number(match[2]) === (Number(match[1]) + 1) % 100;
+		if (!valid) {
+			return replayError(origin, 400, `A season in ${wnba ? "YYYY" : "YYYY-YY"} format is required`);
+		}
+		if (kind === "players") {
+			query.seasonType = url.searchParams.get("seasonType") || "Regular Season";
+			if (!["Regular Season", "Playoffs", "Pre Season"].includes(query.seasonType)) {
+				return replayError(origin, 400, "Invalid seasonType");
+			}
+		}
+	}
+
+	try {
+		const state = env.LEAGUES.getByName(league.id);
+		const feed = await state.getReplayFeed(query, req.headers.get("If-None-Match"));
+		const headers = withCors(origin, { "Cache-Control": "no-store" });
+		if (feed.contentType) {
+			headers["Content-Type"] = feed.contentType;
+		}
+		if (feed.etag) {
+			const remaining = Math.max(0, Math.floor((feed.expires - Date.now()) / 1000));
+			headers["Cache-Control"] = `public, max-age=${Math.min(3600, remaining)}`;
+			headers.ETag = feed.etag;
+		}
+		return new Response(feed.body, { status: feed.status, headers });
+	} catch (error) {
+		console.error("[replay feed failed]", league.id, kind, id, error);
+		return replayError(origin, 502, "Upstream request failed");
+	}
+}
+
 // One object per league serializes season changes and coordinates the shared backfill.
 export class LeagueState extends DurableObject {
 	constructor(ctx, env) {
@@ -505,6 +628,12 @@ export class LeagueState extends DurableObject {
 			PRIMARY KEY (gameId, kind)
 		)`);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS gameFeedExpiry ON gameFeeds(expires)");
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS replayFeeds (
+			kind TEXT, id TEXT, season TEXT, seasonType TEXT, body BLOB, contentType TEXT, etag TEXT,
+			expires INTEGER,
+			PRIMARY KEY (kind, id, season, seasonType)
+		)`);
+		this.sql.exec("CREATE INDEX IF NOT EXISTS replayExpiry ON replayFeeds(expires)");
 		this.pendingFeeds = new Map();
 		this.liveFeeds = new Map();
 		this.processing = false;
@@ -672,6 +801,97 @@ export class LeagueState extends DurableObject {
 		}).finally(() => this.pendingFeeds.delete("odds"));
 		this.pendingFeeds.set("odds", pending);
 		return await pending;
+	}
+
+	async getReplayFeed(query, validator) {
+		const { kind, id, season, seasonType } = query;
+		const now = Date.now();
+		const [cached] = this.sql.exec(
+			`SELECT body, contentType, etag, expires FROM replayFeeds
+			WHERE kind = ? AND id = ? AND season = ? AND seasonType = ? AND expires > ?`,
+			kind, id, season, seasonType, now,
+		);
+		let feed = cached;
+		if (!feed) {
+			const key = `${kind}:${id}:${season}:${seasonType}`;
+			if (!this.pendingFeeds.has(key)) {
+				const pending = this.#loadReplay(query).finally(() => this.pendingFeeds.delete(key));
+				this.pendingFeeds.set(key, pending);
+			}
+			feed = await this.pendingFeeds.get(key);
+		}
+		if (feed.etag && validator && feed.etag === asWeakETag(validator)) {
+			return { status: 304, body: null, etag: feed.etag, expires: feed.expires };
+		}
+		if (cached) {
+			const body = season ? await decompressFeed(cached.body).arrayBuffer() : cached.body;
+			return { ...cached, body, status: body === null ? 204 : 200 };
+		}
+		return feed;
+	}
+
+	async #loadReplay(query) {
+		const { kind, id, season, seasonType } = query;
+		const uniforms = kind === "uniforms";
+		const url = uniforms
+			? `https://lockervision.${this.league.id}.com/api/GetUniformDetails?game_Id=${id}`
+			: getProfileUrl(this.league, query);
+		const response = await fetchUpstreamResponse(url);
+		if (response.headers.has("X-Feed-Error")) {
+			throw new Error("Feed container request failed");
+		}
+
+		let body;
+		let contentType;
+		let ttl;
+		if (uniforms) {
+			const data = await readUniforms(response, id, this.league.id);
+			body = data ? JSON.stringify(data) : null;
+			contentType = data ? "application/json; charset=utf-8" : null;
+			ttl = data ? DAY_MS : HOUR_MS;
+		} else {
+			contentType = response.headers.get("content-type");
+			body = response.body ? await response.arrayBuffer() : null;
+			if (response.status !== 200) {
+				return { status: response.status, contentType, body };
+			}
+			// Preserve the original Stats payload, but never replace a good profile with an error page.
+			let data;
+			try {
+				data = JSON.parse(new TextDecoder().decode(body));
+			} catch (error) {
+				console.warn("[invalid Stats response]", kind, id, error);
+				return { status: 200, contentType, body };
+			}
+			const name = kind === "roster" ? "CommonTeamRoster" : "PlayersSeasonTotals";
+			const rows = data?.resultSets?.find?.((set) => set.name === name);
+			if (!Array.isArray(rows?.headers) || !Array.isArray(rows.rowSet)) {
+				return { status: 200, contentType, body };
+			}
+			const active = this.ctx.storage.kv.get("season");
+			const historic = active && getSeasonStartYear(season) < getSeasonStartYear(active);
+			ttl = historic ? 90 * DAY_MS : DAY_MS;
+		}
+
+		const etag = body === null ? null : await getFeedTag(body);
+		const stored = uniforms ? body : await compressFeed(body);
+		const now = Date.now();
+		const expires = now + ttl;
+		const feed = { status: body === null ? 204 : 200, body, contentType, etag, expires };
+		if (uniforms) {
+			// A direct preview must not pin a provisional jersey selection for the final replay.
+			const timing = this.ctx.storage.kv.get("timing");
+			if (timing?.openIds.includes(id) && !timing.pending.includes(id)) {
+				return feed;
+			}
+		}
+		this.sql.exec("DELETE FROM replayFeeds WHERE expires <= ?", now);
+		this.sql.exec(
+			`INSERT OR REPLACE INTO replayFeeds (kind, id, season, seasonType, body, contentType, etag, expires)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			kind, id, season, seasonType, stored, contentType, etag, expires,
+		);
+		return feed;
 	}
 
 	async getStandings() {
@@ -1210,8 +1430,12 @@ async function routeRequest(req) {
 	const PATH = url.pathname;
 	const origin = req.headers.get("origin") || "";
 	const league = getLeague(url);
+	const replay = /^\/(roster|players|uniforms)\/(.*)$/.exec(PATH);
 
 	if (!ALLOWED_ORIGINS.has(origin)) {
+		if (replay) {
+			return replayError(origin, 403, "Forbidden");
+		}
 		return new Response("Forbidden", {
 			status: 403,
 			headers: withCors(origin, { "content-type": "text/plain; charset=utf-8" }),
@@ -1221,6 +1445,10 @@ async function routeRequest(req) {
 	// CORS preflight
 	if (req.method === "OPTIONS") {
 		return new Response(null, { status: 204, headers: withCors(origin) });
+	}
+
+	if (replay) {
+		return respondWithReplay(req, url, origin, league, replay[1], replay[2]);
 	}
 
 	if (!league) {
