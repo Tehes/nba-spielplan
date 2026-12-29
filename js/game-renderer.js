@@ -16,7 +16,6 @@ export function createGameRenderer(gameOverlayEl, options) {
 			return;
 		}
 
-		renderOverview(game);
 		teamsEl.replaceChildren();
 		renderBoxscoreTeam(game.awayTeam, game.gameStatus === 2);
 		renderBoxscoreTeam(game.homeTeam, game.gameStatus === 2);
