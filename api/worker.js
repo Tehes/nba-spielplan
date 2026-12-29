@@ -161,6 +161,10 @@ export class FeedContainer extends DurableObject {
 
 	async fetch(request) {
 		if (!this.ready || !this.ctx.container.running) {
+			// A background batch may outlive the foreground request that started the container.
+			if (request.headers.has("X-Backfill")) {
+				return new Response(null, { status: 204 });
+			}
 			this.ready = this.#start().catch((error) => {
 				this.ready = null;
 				throw error;
@@ -171,10 +175,12 @@ export class FeedContainer extends DurableObject {
 	}
 }
 
-function fetchUpstreamResponse(url) {
-	return env.FEEDS.getByName("feeds").fetch("http://container/feed", {
-		headers: { "X-Feed-Url": url },
-	});
+function fetchUpstreamResponse(url, backfill = false) {
+	const headers = { "X-Feed-Url": url };
+	if (backfill) {
+		headers["X-Backfill"] = "1";
+	}
+	return env.FEEDS.getByName("feeds").fetch("http://container/feed", { headers });
 }
 
 async function fetchUpstream(url) {
@@ -351,28 +357,27 @@ function getTopExcitementLimit(url) {
 	return Math.min(TOP_EXCITEMENT_MAX_ITEMS, Math.floor(rawLimit));
 }
 
-function isTopExcitementGame(game, league, now = new Date()) {
-	if (game?.gameStatus !== 3 || typeof game?.gameId !== "string") {
-		return false;
+function getTopExcitementEligibleGames(schedule, league, now) {
+	const eligible = [];
+	let nextCheck = now + TOP_EXCITEMENT_TTL_MS;
+	for (const date of schedule.leagueSchedule.gameDates) {
+		for (const game of date.games ?? []) {
+			if (
+				game?.gameStatus !== 3 || typeof game.gameId !== "string" ||
+				!league.topExcitementPrefixes.has(game.gameId.slice(0, 3))
+			) {
+				continue;
+			}
+			const eligibleAt = Date.parse(game.gameDateTimeUTC) + TOP_EXCITEMENT_MIN_AGE_MS;
+			if (eligibleAt <= now) {
+				eligible.push(game);
+			} else if (eligibleAt < nextCheck) {
+				nextCheck = eligibleAt;
+			}
+		}
 	}
-
-	if (!league.topExcitementPrefixes.has(game.gameId.slice(0, 3))) {
-		return false;
-	}
-
-	const gameDate = new Date(game.gameDateTimeUTC);
-
-	return !Number.isNaN(gameDate.getTime()) &&
-		now.getTime() - gameDate.getTime() >= TOP_EXCITEMENT_MIN_AGE_MS;
-}
-
-function getTopExcitementEligibleGames(scheduleJson, league, now = new Date()) {
-	const dates = scheduleJson?.leagueSchedule?.gameDates ?? [];
-
-	return dates
-		.flatMap((date) => date.games ?? [])
-		.filter((game) => isTopExcitementGame(game, league, now))
-		.sort((a, b) => new Date(b.gameDateTimeUTC) - new Date(a.gameDateTimeUTC));
+	eligible.sort((a, b) => Date.parse(b.gameDateTimeUTC) - Date.parse(a.gameDateTimeUTC));
+	return { eligible, nextCheck };
 }
 
 function getNbaRecapUrl(gameId, awayTeamTricode, homeTeamTricode) {
@@ -541,6 +546,7 @@ export class LeagueState extends DurableObject {
 			if (entry.season === kv.get("season") && entry.finals === kv.get("finals") && entry.expires > Date.now()) {
 				// Share the fresh body with waiting callers without decompressing it again.
 				kv.put(key, gzipBody ? { ...entry, body: gzipBody, encoding: "gzip" } : entry);
+				this.#queueBackfill();
 			}
 			return entry;
 		}).catch((error) => {
@@ -653,6 +659,7 @@ export class LeagueState extends DurableObject {
 			const payload = buildOddsPayload(data);
 			const entry = { payload, expires: Date.parse(payload.updatedAt) + ODDS_TTL_MS };
 			kv.put("odds", entry);
+			this.#queueBackfill();
 			return entry;
 		}).finally(() => this.pendingFeeds.delete("odds"));
 		this.pendingFeeds.set("odds", pending);
@@ -716,8 +723,8 @@ export class LeagueState extends DurableObject {
 		}
 	}
 
-	async getGameFeed(kind, gameId = "", validator = null) {
-		const feed = await this.#getSharedGameFeed(kind, gameId);
+	async getGameFeed(kind, gameId = "", validator = null, backfill = false) {
+		const feed = await this.#getSharedGameFeed(kind, gameId, backfill);
 		// Concurrent callers share the fetch, but each has its own validator.
 		if (feed.status === 200 && validator && feed.headers.etag === asWeakETag(validator)) {
 			return { ...feed, body: null, status: 304 };
@@ -729,10 +736,15 @@ export class LeagueState extends DurableObject {
 		return feed;
 	}
 
-	async #getSharedGameFeed(kind, gameId) {
+	async #getSharedGameFeed(kind, gameId, backfill) {
 		const key = `${kind}:${gameId}`;
 		if (this.pendingFeeds.has(key)) {
-			return this.pendingFeeds.get(key);
+			const feed = await this.pendingFeeds.get(key);
+			// A real visitor can still start the container if the shared background read was skipped.
+			if (!backfill && feed.status === 204) {
+				return this.#getSharedGameFeed(kind, gameId, false);
+			}
+			return feed;
 		}
 		const now = Date.now();
 		const live = this.liveFeeds.get(key);
@@ -754,7 +766,7 @@ export class LeagueState extends DurableObject {
 				return { body: cached.body, headers, status: 200, final: true };
 			}
 		}
-		const pending = this.#loadGameFeed(kind, gameId).then((feed) => {
+		const pending = this.#loadGameFeed(kind, gameId, backfill).then((feed) => {
 			if (feed.status === 200 && !feed.final) {
 				const fetchedAt = Date.now();
 				for (const [id, entry] of this.liveFeeds) {
@@ -765,17 +777,23 @@ export class LeagueState extends DurableObject {
 				// Keep the ten-second window shared instead of restarting it in each browser.
 				this.liveFeeds.set(key, { feed, expires: fetchedAt + LIVE_FEED_TTL_MS });
 			}
+			if (!backfill && feed.status === 200) {
+				this.#queueBackfill();
+			}
 			return feed;
 		}).finally(() => this.pendingFeeds.delete(key));
 		this.pendingFeeds.set(key, pending);
 		return await pending;
 	}
 
-	async #loadGameFeed(kind, gameId) {
+	async #loadGameFeed(kind, gameId, backfill) {
 		const boxscore = kind === "boxscore";
 		const base = boxscore ? this.league.boxscoreBaseUrl : this.league.playByPlayBaseUrl;
 		const url = kind === "scoreboard" ? this.league.scoreboardUrl : `${base}${gameId}.json`;
-		const response = await fetchUpstreamResponse(url);
+		const response = await fetchUpstreamResponse(url, backfill);
+		if (backfill && response.status === 204) {
+			return { status: 204, final: false };
+		}
 		if (!response.ok) {
 			await response.body?.cancel();
 			return { status: response.status, body: "Feed unavailable", final: false };
@@ -877,43 +895,56 @@ export class LeagueState extends DurableObject {
 		return { league: this.league.id, season, ratingVersion: EXCITEMENT_VERSION, scores, missing };
 	}
 
-	async backfillExcitement() {
-		const league = this.league;
-		const region = this.ctx.storage.kv.get("timing")?.regionCode;
-		const { body, season } = await this.getSchedule(region);
-		const schedule = JSON.parse(new TextDecoder().decode(body));
-		const eligible = season === getScheduleSeason(schedule) ? getTopExcitementEligibleGames(schedule, league) : [];
-		this.sql.exec("DELETE FROM games WHERE expires <= ?", Date.now());
-		const rows = this.sql.exec(
-			"SELECT gameId FROM games WHERE season = ? AND ratingVersion = ?",
-			season,
-			EXCITEMENT_VERSION,
-		);
-		const cached = new Set(rows.toArray().map((row) => row.gameId));
-		const batch = selectTopExcitementBatch(eligible, cached);
-		const complete = !batch.length;
-		const processingQueued = !complete && !this.processing;
-		if (processingQueued) {
-			this.processing = true;
-			this.ctx.waitUntil(this.#processBatch(season, batch, eligible.length));
+	#queueBackfill() {
+		if (!this.processing) {
+			this.ctx.waitUntil(this.#backfillExcitement());
 		}
-		return {
-			league: league.id,
-			season,
-			ratingVersion: EXCITEMENT_VERSION,
-			complete,
-			processingQueued,
-			cachedCount: cached.size,
-			eligibleCount: eligible.length,
-		};
 	}
 
-	async #processBatch(season, batch, eligibleCount) {
+	async #backfillExcitement() {
 		const league = this.league;
+		this.processing = true;
 		try {
+			const kv = this.ctx.storage.kv;
+			const now = Date.now();
+			const season = kv.get("season");
+			const finals = kv.get("finals");
+			const meta = kv.get(`meta:${season}`);
+			if (meta?.ratingVersion === EXCITEMENT_VERSION && meta.finals === finals && meta.nextCheck > now) {
+				return;
+			}
+
+			// Only a foreground request may refresh the schedule.
+			const timing = kv.get("timing");
+			if (!timing || timing.expires <= now) {
+				return;
+			}
+			const entry = kv.get(`schedule:${timing.regionCode}`);
+			if (!entry || entry.season !== season || entry.finals !== finals || entry.expires <= now) {
+				return;
+			}
+			const schedule = entry.encoding === "gzip"
+				? await decompressFeed(entry.body).json()
+				: JSON.parse(new TextDecoder().decode(entry.body));
+			let { eligible, nextCheck } = getTopExcitementEligibleGames(schedule, league, now);
+			this.sql.exec("DELETE FROM games WHERE expires <= ?", now);
+			const rows = this.sql.exec(
+				"SELECT gameId, expires FROM games WHERE season = ? AND ratingVersion = ?",
+				season,
+				EXCITEMENT_VERSION,
+			);
+			const cached = new Set();
+			for (const row of rows) {
+				cached.add(row.gameId);
+				nextCheck = Math.min(nextCheck, row.expires);
+			}
+			const batch = selectTopExcitementBatch(eligible, cached);
 			for (const game of batch) {
 				try {
-					const feed = await this.getGameFeed("playbyplay", game.gameId);
+					const feed = await this.getGameFeed("playbyplay", game.gameId, null, true);
+					if (feed.status === 204) {
+						break;
+					}
 					if (!feed.final) {
 						console.warn("[excitement backfill] final play-by-play unavailable", game.gameId, feed.status);
 						continue;
@@ -931,15 +962,23 @@ export class LeagueState extends DurableObject {
 						JSON.stringify(record),
 						EXCITEMENT_VERSION,
 					);
+					cached.add(game.gameId);
 				} catch (error) {
 					console.warn("[excitement backfill] game skipped", league.id, game.gameId, error);
 				}
 			}
-			this.ctx.storage.kv.put(`meta:${season}`, {
+			if (eligible.some((game) => !cached.has(game.gameId))) {
+				nextCheck = Math.min(nextCheck, Date.now() + FINAL_RETRY_MS);
+			}
+			kv.put(`meta:${season}`, {
 				ratingVersion: EXCITEMENT_VERSION,
-				eligibleCount,
+				eligibleCount: eligible.length,
+				finals,
+				nextCheck,
 				updatedAt: new Date().toISOString(),
 			});
+		} catch (error) {
+			console.warn("[excitement backfill] batch skipped", league.id, error);
 		} finally {
 			this.processing = false;
 		}
@@ -1151,7 +1190,12 @@ async function routeRequest(req) {
 				return methodNotAllowed(origin);
 			}
 
-			return respondWithCors(await state.backfillExcitement(), origin);
+			// Older app versions still POST after loading the schedule.
+			return respondWithCors({
+				league: league.id,
+				ratingVersion: EXCITEMENT_VERSION,
+				processingQueued: false,
+			}, origin);
 		}
 
 		if (PATH === "/fetch-excitement") {

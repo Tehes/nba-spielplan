@@ -1,4 +1,4 @@
-// Read-only checks for the live Worker. Backfill is tested separately.
+// Regular feed requests can also trigger a background ratings batch.
 import { EXCITEMENT_VERSION } from "../js/excitement.js";
 
 const base = "https://nba-spielplan.tehes.workers.dev";
@@ -72,6 +72,10 @@ async function main() {
 	await check("/fetch-excitement", { method: "OPTIONS" }, 204);
 	await check("/fetch-excitement", { method: "POST", body: "{" }, 400);
 	await check("/backfill-excitement", {}, 405);
+	const legacy = await check("/backfill-excitement", { method: "POST" });
+	if (legacy.processingQueued !== false) {
+		throw new Error("Legacy clients must not queue a ratings batch");
+	}
 	await check("/schedule?league=unknown", {}, 400);
 	await check("/boxscore/invalid", {}, 400);
 	await check("/playbyplay/invalid", {}, 400);

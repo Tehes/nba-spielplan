@@ -99,23 +99,37 @@ requests. Incomplete play-by-play leaves the game eligible for a later batch.
 ## Ratings
 
 Each league uses a separate SQLite-backed `LeagueState` Durable Object for
-its active season, scores and Top 10. A backfill request queues up to eight
-missing games. Ratings expire after 365 days. The next backfill removes expired
-rows. Preserve the Worker name, class and object names across deployments.
+its active season, scores and Top 10. Preserve the Worker name, class and
+object names across deployments.
+
+After a successful foreground container
+fetch, the league can process up to eight missing ratings in the background.
+Cache hits never trigger a batch. Only one batch per league can run at a time.
+It requires a fresh stored schedule and considers finished games from six
+hours after tip-off. It shares cached and pending play-by-play with visitors.
+Before each additional fetch, `FeedContainer` checks that the container is
+still running. If it has stopped, the batch ends without restarting it.
+
+The league records when another game becomes eligible or a rating expires
+(365 days). A change in the final count, season or rating version also
+allows a new check. If games remain, the next foreground container fetch
+after a minute can resume the work. There is no timer. Older clients can
+still POST to `/backfill-excitement` and receive `processingQueued: false`
+without triggering any work.
 
 The Worker and both pages import `EXCITEMENT_VERSION` from
 [`js/excitement.js`](../js/excitement.js). Increment it when changing the
-scoring formula or league profiles. The three rating endpoints return
+scoring formula or league profiles. The rating endpoints return
 `ratingVersion`. Existing SQLite rows and unversioned responses count as
 version 1. The browser ignores scores from a different version.
 
 After a version change the Worker excludes old scores from lookups and the
-Top 10. Normal backfill requests replace them in batches using any unexpired
+Top 10. Background batches replace them using any unexpired
 play-by-play. The Top 10 can be incomplete until those batches finish.
 
-The Worker checks the active season whenever it fetches a schedule for
-`/schedule` or `/backfill-excitement`. Other requests reuse the stored season
-across restarts and fetch a schedule only if the season is missing. A new
+The Worker checks the active season whenever it fetches a schedule.
+Other requests reuse the stored season across restarts and fetch a schedule
+only if the season is missing. A new
 season becomes active once its schedule contains a game with an ID and a
 valid start time.
 
@@ -153,23 +167,17 @@ local files, including uncommitted changes.
 
 ## Verification
 
-Run the read-only checks from the repository root. Health checks alone do
-not start the container. Check actual feeds after a cold start too.
+Run the checks from the repository root. Health checks alone do not start
+the container. Regular feed requests can also fill in missing ratings.
 
 ```sh
 deno run --no-lock --allow-net=nba-spielplan.tehes.workers.dev api/check-worker.js
 ```
 
-To test writes, call the Worker for each league, then check the count and
-individual scores again. When the cache is complete or no games qualify,
-`processingQueued` should be false.
-
-```sh
-url=https://nba-spielplan.tehes.workers.dev
-for league in nba wnba; do
-    curl -fsS -X POST -H 'Origin: http://127.0.0.1:5500' "$url/backfill-excitement?league=$league"
-done
-```
+To verify backfill, compare `/top-excitement` counts and individual scores
+before and after an uncached feed request with eligible games missing.
+Allow the background batch to finish. With the container stopped, repeat
+the legacy POST and confirm that it leaves the container asleep.
 
 To check container sleep between games, warm `/schedule`, `/standings`,
 `/playoffbracket` and (for NBA) `/istbracket` for one league. Wait for the
