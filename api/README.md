@@ -93,7 +93,7 @@ accepts these BLOBs in older tables where the column was declared as TEXT.
 The 24-hour window starts when the final feed is fetched. Reads, season
 changes and other games finishing do not reset it. Expired entries cannot
 be served, even on errors. The next final feed write removes expired rows.
-Game details and rating backfill share cached and in-flight play-by-play
+Game details, on-demand ratings and backfill share cached and in-flight play-by-play
 requests. Incomplete play-by-play leaves the game eligible for a later batch.
 
 ## Ratings
@@ -101,6 +101,24 @@ requests. Incomplete play-by-play leaves the game eligible for a later batch.
 Each league uses a separate SQLite-backed `LeagueState` Durable Object for
 its active season, scores and Top 10. Preserve the Worker name, class and
 object names across deployments.
+
+The Worker computes all ratings. Both pages share a local copy for offline
+use and send only missing game IDs to `POST /fetch-excitement`. The Worker
+checks stored scores first, then unexpired final play-by-play in SQLite.
+These reads leave the container asleep and preserve the feed's expiry.
+
+If both are missing, the request can start the container for games in the
+stored schedule confirmed final by the schedule or a live feed. Each request
+loads up to three games at a time. It never refreshes the schedule.
+Before the first season has been stored, it returns `season: null`.
+The last play must be `game/end`. Unresolved IDs stay in `missing`.
+Both pages can retry those IDs once after ten seconds.
+
+The Worker stores ratings for games in the active schedule for 365 days.
+Only eligible games marked final in the schedule receive a Top 10 record.
+Preseason games and the NBA Cup final keep their scores outside the ranking.
+When the scoreboard confirms a final first, the next eligible background
+batch can add the ranking record using the stored score.
 
 After a successful foreground container
 fetch, the league can process up to 15 missing ratings in the background.
@@ -129,8 +147,8 @@ Top 10. Background batches replace them using any unexpired
 play-by-play. The Top 10 can be incomplete until those batches finish.
 
 The Worker checks the active season whenever it fetches a schedule.
-Other requests reuse the stored season across restarts and fetch a schedule
-only if the season is missing. A new
+The stored season survives restarts. Apart from `/fetch-excitement`, requests
+that need a season can fetch a schedule if the season is missing. A new
 season becomes active once its schedule contains a game with an ID and a
 valid start time.
 
@@ -179,6 +197,13 @@ To verify backfill, compare `/top-excitement` counts and individual scores
 before and after an uncached feed request with eligible games missing.
 Allow the background batch to finish. With the container stopped, repeat
 the legacy POST and confirm that it leaves the container asleep.
+
+For an on-demand rating, cache the final play-by-play of an unrated game.
+Once the container stops, POST that ID and an unknown ID to
+`/fetch-excitement`. Expect the game's score, only the unknown ID in
+`missing` and no container start. For a confirmed final with no cached
+plays, expect one shared play-by-play fetch even if the detail page
+requests it concurrently. A repeat lookup should use the stored score.
 
 To check container sleep between games, warm `/schedule`, `/standings`,
 `/playoffbracket` and (for NBA) `/istbracket` for one league. Wait for the

@@ -59,6 +59,7 @@ const BASE_CORS_HEADERS = {
 
 const TOP_EXCITEMENT_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const TOP_EXCITEMENT_BATCH_SIZE = 15;
+const RATING_CONCURRENCY = 3;
 const TOP_EXCITEMENT_MAX_ITEMS = 10;
 const TOP_EXCITEMENT_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -246,6 +247,12 @@ function decompressFeed(body) {
 	return new Response(stream);
 }
 
+function isFinalPlayByPlay(game) {
+	// A period end alone can still lead to overtime.
+	const last = game.actions?.at(-1);
+	return last?.actionType === "game" && last.subType === "end";
+}
+
 async function getFeedTag(body) {
 	const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
 	const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -356,15 +363,23 @@ function getTopExcitementLimit(url) {
 	return Math.min(TOP_EXCITEMENT_MAX_ITEMS, Math.floor(rawLimit));
 }
 
+function readStoredSchedule(entry) {
+	return entry.encoding === "gzip"
+		? decompressFeed(entry.body).json()
+		: JSON.parse(new TextDecoder().decode(entry.body));
+}
+
+function isTopExcitementGame(game, league) {
+	return game?.gameStatus === 3 && typeof game.gameId === "string" &&
+		league.topExcitementPrefixes.has(game.gameId.slice(0, 3)) &&
+		Number.isFinite(Date.parse(game.gameDateTimeUTC));
+}
+
 function getTopExcitementEligibleGames(schedule, league) {
 	const eligible = [];
 	for (const date of schedule.leagueSchedule.gameDates) {
 		for (const game of date.games ?? []) {
-			if (
-				game?.gameStatus === 3 && typeof game.gameId === "string" &&
-				league.topExcitementPrefixes.has(game.gameId.slice(0, 3)) &&
-				Number.isFinite(Date.parse(game.gameDateTimeUTC))
-			) {
+			if (isTopExcitementGame(game, league)) {
 				eligible.push(game);
 			}
 		}
@@ -812,9 +827,7 @@ export class LeagueState extends DurableObject {
 			throw new Error(`Invalid ${kind} feed for ${gameId}`);
 		}
 		const headers = await getFeedHeaders(response, game);
-		// Play-by-play has no gameStatus. A period end alone can still lead to overtime.
-		const last = game.actions?.at(-1);
-		const final = boxscore ? game.gameStatus === 3 : last?.actionType === "game" && last.subType === "end";
+		const final = boxscore ? game.gameStatus === 3 : isFinalPlayByPlay(game);
 		if (final) {
 			this.observeFinals([gameId]);
 			const now = Date.now();
@@ -840,13 +853,15 @@ export class LeagueState extends DurableObject {
 		const now = Date.now();
 		const eligibleCount = meta?.eligibleCount ?? 0;
 		const { cachedCount } = this.sql.exec(
-			"SELECT COUNT(*) AS cachedCount FROM games WHERE season = ? AND ratingVersion = ? AND expires > ?",
+			`SELECT COUNT(*) AS cachedCount FROM games WHERE season = ? AND ratingVersion = ? AND expires > ?
+			AND record IS NOT NULL`,
 			season,
 			EXCITEMENT_VERSION,
 			now,
 		).one();
 		const rows = this.sql.exec(
 			`SELECT record FROM games WHERE season = ? AND ratingVersion = ? AND expires > ?
+			AND record IS NOT NULL
 			ORDER BY excitement DESC, gameDate DESC, gameId LIMIT ?`,
 			season,
 			EXCITEMENT_VERSION,
@@ -865,27 +880,108 @@ export class LeagueState extends DurableObject {
 		};
 	}
 
+	#saveRating(season, game, excitement) {
+		// Scores outside the ranking (e.g. preseason) still belong in the shared rating cache.
+		const record = isTopExcitementGame(game, this.league)
+			? JSON.stringify(buildTopExcitementGameRecord(game, this.league, season, excitement))
+			: null;
+		this.sql.exec(
+			`INSERT OR REPLACE INTO games (season, gameId, excitement, gameDate, expires, record, ratingVersion)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			season,
+			game.gameId,
+			excitement,
+			game.gameDateTimeUTC,
+			Date.now() + TOP_EXCITEMENT_TTL_MS,
+			record,
+			EXCITEMENT_VERSION,
+		);
+	}
+
 	async fetchExcitement(gameIds) {
-		const season = await this.getSeason();
+		// Use the season already established by the schedule, even on a cache miss.
+		const season = this.ctx.storage.kv.get("season") ?? null;
+		const now = Date.now();
 		const scores = {};
-		const missing = [];
 		const rows = this.sql.exec(
 			`SELECT gameId, excitement FROM games WHERE season = ? AND ratingVersion = ? AND expires > ?
 			AND gameId IN (SELECT value FROM json_each(?))`,
 			season,
 			EXCITEMENT_VERSION,
-			Date.now(),
+			now,
 			JSON.stringify(gameIds),
 		);
 		for (const row of rows) {
 			scores[row.gameId] = row.excitement;
 		}
-		for (const gameId of gameIds) {
-			if (!Object.hasOwn(scores, gameId)) {
-				missing.push(gameId);
+
+		const unrated = gameIds.filter((gameId) => !Object.hasOwn(scores, gameId));
+		if (unrated.length) {
+			await this.#rateRequestedGames(season, unrated, scores);
+		}
+		const missing = unrated.filter((gameId) => !Object.hasOwn(scores, gameId));
+		return { league: this.league.id, season, ratingVersion: EXCITEMENT_VERSION, scores, missing };
+	}
+
+	async #rateRequestedGames(season, gameIds, scores) {
+		const kv = this.ctx.storage.kv;
+		const timing = kv.get("timing");
+		const entry = timing && kv.get(`schedule:${timing.regionCode}`);
+		const games = new Map();
+		if (entry && entry.season === season) {
+			const schedule = await readStoredSchedule(entry);
+			const requested = new Set(gameIds);
+			for (const date of schedule.leagueSchedule.gameDates) {
+				for (const game of date.games ?? []) {
+					if (requested.has(game.gameId)) {
+						games.set(game.gameId, game);
+					}
+				}
 			}
 		}
-		return { league: this.league.id, season, ratingVersion: EXCITEMENT_VERSION, scores, missing };
+
+		const rate = (gameId, data) => {
+			if (data.game?.gameId === gameId && isFinalPlayByPlay(data.game)) {
+				const score = computeGameExcitement(data, this.league.id);
+				if (games.has(gameId)) {
+					this.#saveRating(season, games.get(gameId), score);
+				}
+				scores[gameId] = score;
+			}
+		};
+		const rows = this.sql.exec(
+			`SELECT gameId, body FROM gameFeeds WHERE kind = 'playbyplay' AND expires > ?
+			AND gameId IN (SELECT value FROM json_each(?))`,
+			Date.now(),
+			JSON.stringify(gameIds),
+		);
+		for (const { gameId, body } of rows) {
+			try {
+				const data = typeof body === "string" ? JSON.parse(body) : await decompressFeed(body).json();
+				rate(gameId, data);
+			} catch (error) {
+				console.warn("[cached game rating failed]", this.league.id, gameId, error);
+			}
+			games.delete(gameId);
+		}
+
+		// Only a known final may wake the container. The scoreboard can be ahead of the schedule.
+		const finals = [...games.values()].filter((game) =>
+			game.gameStatus === 3 || timing.pending.includes(game.gameId)
+		);
+		for (let index = 0; index < finals.length; index += RATING_CONCURRENCY) {
+			const batch = finals.slice(index, index + RATING_CONCURRENCY);
+			await Promise.all(batch.map(async ({ gameId }) => {
+				try {
+					const feed = await this.getGameFeed("playbyplay", gameId);
+					if (feed.final) {
+						rate(gameId, JSON.parse(feed.body));
+					}
+				} catch (error) {
+					console.warn("[game rating failed]", this.league.id, gameId, error);
+				}
+			}));
+		}
 	}
 
 	#queueBackfill() {
@@ -917,21 +1013,29 @@ export class LeagueState extends DurableObject {
 			if (!entry || entry.season !== season || entry.finals !== finals || entry.expires <= now) {
 				return;
 			}
-			const schedule = entry.encoding === "gzip"
-				? await decompressFeed(entry.body).json()
-				: JSON.parse(new TextDecoder().decode(entry.body));
+			const schedule = await readStoredSchedule(entry);
 			const eligible = getTopExcitementEligibleGames(schedule, league);
 			let recheckAt = now + TOP_EXCITEMENT_TTL_MS;
 			this.sql.exec("DELETE FROM games WHERE expires <= ?", now);
 			const rows = this.sql.exec(
-				"SELECT gameId, expires FROM games WHERE season = ? AND ratingVersion = ?",
+				"SELECT gameId, expires, excitement, record IS NOT NULL AS ranked FROM games WHERE season = ? AND ratingVersion = ?",
 				season,
 				EXCITEMENT_VERSION,
 			);
 			const cached = new Set();
+			const unranked = new Map();
 			for (const row of rows) {
 				cached.add(row.gameId);
+				if (!row.ranked) {
+					unranked.set(row.gameId, row.excitement);
+				}
 				recheckAt = Math.min(recheckAt, row.expires);
+			}
+			// Complete the ranking metadata for scores calculated ahead of the final schedule.
+			for (const game of eligible) {
+				if (unranked.has(game.gameId)) {
+					this.#saveRating(season, game, unranked.get(game.gameId));
+				}
 			}
 			const batch = selectTopExcitementBatch(eligible, cached);
 			for (const game of batch) {
@@ -945,18 +1049,7 @@ export class LeagueState extends DurableObject {
 						continue;
 					}
 					const excitement = computeGameExcitement(JSON.parse(feed.body), league.id);
-					const record = buildTopExcitementGameRecord(game, league, season, excitement);
-					this.sql.exec(
-						`INSERT OR REPLACE INTO games (season, gameId, excitement, gameDate, expires, record, ratingVersion)
-						VALUES (?, ?, ?, ?, ?, ?, ?)`,
-						season,
-						game.gameId,
-						excitement,
-						game.gameDateTimeUTC,
-						Date.now() + TOP_EXCITEMENT_TTL_MS,
-						JSON.stringify(record),
-						EXCITEMENT_VERSION,
-					);
+					this.#saveRating(season, game, excitement);
 					cached.add(game.gameId);
 				} catch (error) {
 					console.warn("[excitement backfill] game skipped", league.id, game.gameId, error);
