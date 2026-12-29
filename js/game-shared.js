@@ -436,16 +436,39 @@ export function listenForFeedActivity(resume, pause) {
 	globalThis.addEventListener("offline", update);
 }
 
-export function createScoreboardPoller(onUpdate, onError) {
+export async function fetchLiveFeed(url, previousTag) {
+	// Native revalidation can return the cached body as a 200 after a network 304.
+	const response = await fetch(url, { cache: "default" });
+	if (response.status === 304 && previousTag) {
+		return null;
+	}
+	if (!response.ok) {
+		throw new Error(`${url}: HTTP ${response.status}`);
+	}
+	const etag = response.headers.get("ETag");
+	if (etag && etag === previousTag) {
+		await response.body?.cancel();
+		return null;
+	}
+	return { etag, data: await response.json() };
+}
+
+export function createScoreboardPoller(onUpdate, onError, onUnchanged) {
 	let active = null;
 
 	async function poll(session) {
 		let games;
+		let failed = false;
 		try {
-			// Native ETag revalidation avoids a CORS preflight on each poll.
-			const data = await fetchApi(getApiUrl("/scoreboard", session.leagueId), { cache: "default" });
-			games = new Map(data.scoreboard.games.map((game) => [game.gameId, game]));
+			const feed = await fetchLiveFeed(getApiUrl("/scoreboard", session.leagueId), session.etag);
+			if (feed) {
+				games = new Map(feed.data.scoreboard.games.map((game) => [game.gameId, game]));
+				session.etag = feed.etag;
+			}
 		} catch (error) {
+			// The game page clears its live score on error.
+			session.etag = null;
+			failed = true;
 			console.warn("Live scoreboard refresh failed:", error);
 		}
 		if (active !== session || !canRefresh()) {
@@ -453,10 +476,12 @@ export function createScoreboardPoller(onUpdate, onError) {
 		}
 		// Stats and schedule requests have their own lifetimes and must not delay the next score.
 		session.timer = setTimeout(() => poll(session), LIVE_REFRESH_INTERVAL_MS);
-		if (games) {
+		if (failed) {
+			onError();
+		} else if (games) {
 			onUpdate(games);
 		} else {
-			onError();
+			onUnchanged?.();
 		}
 	}
 

@@ -3,6 +3,7 @@ import {
 	createRatingCache,
 	createScoreboardPoller,
 	fetchApi,
+	fetchLiveFeed,
 	fetchRatings,
 	getApiUrl,
 	getBroadcastLabels,
@@ -34,8 +35,9 @@ import { initServiceWorker } from "./service-worker-manager.js";
 const REFRESH_INTERVAL_MS = 60000;
 const ODDS_REFRESH_MS = 15 * 60000;
 const ODDS_WINDOW_MS = 48 * 60 * 60000;
-const scoreboard = createScoreboardPoller(updateLive, handleScoreboardError);
+const scoreboard = createScoreboardPoller(updateLive, handleScoreboardError, refreshLiveStats);
 const statsStatus = {};
+const statsTags = {};
 let gameId = "";
 let leagueId = "nba";
 let mode = "de";
@@ -238,6 +240,11 @@ function updateLive(gamesById) {
 	} else {
 		renderGame();
 	}
+	refreshLiveStats(state);
+}
+
+// Game feeds can change independently of the scoreboard.
+function refreshLiveStats(state = getCurrentGameState()) {
 	if (state.isFinal) {
 		handleFinal();
 	} else if (!state.isLive) {
@@ -285,23 +292,30 @@ async function loadGameFeed(feed, retry) {
 	const isBoxscore = feed === "boxscore";
 	statsStatus[feed] = "loading";
 	let previousStatus;
+	let unchanged = false;
 	try {
-		const data = await fetchApi(getApiUrl(`/${feed}/${gameId}`, leagueId), { cache: "default" });
-		const dataGame = data?.game;
-		if (
-			dataGame?.gameId !== gameId ||
-			(isBoxscore ? !dataGame.awayTeam || !dataGame.homeTeam : !Array.isArray(dataGame.actions))
-		) {
-			throw new Error(`Invalid ${feed} feed`);
-		}
-		if (isBoxscore) {
-			previousStatus = game && getCurrentGameState().current.gameStatus;
-			boxscore = dataGame;
+		const result = await fetchLiveFeed(getApiUrl(`/${feed}/${gameId}`, leagueId), statsTags[feed]);
+		if (result) {
+			const dataGame = result.data?.game;
+			if (
+				dataGame?.gameId !== gameId ||
+				(isBoxscore ? !dataGame.awayTeam || !dataGame.homeTeam : !Array.isArray(dataGame.actions))
+			) {
+				throw new Error(`Invalid ${feed} feed`);
+			}
+			if (isBoxscore) {
+				previousStatus = game && getCurrentGameState().current.gameStatus;
+				boxscore = dataGame;
+			} else {
+				playByPlay = result.data;
+				playByPlayFresh = true;
+			}
+			statsTags[feed] = result.etag;
 		} else {
-			playByPlay = data;
-			playByPlayFresh = true;
+			unchanged = true;
 		}
 	} catch (error) {
+		delete statsTags[feed];
 		if (!isBoxscore) {
 			playByPlayFresh = false;
 		}
@@ -313,11 +327,13 @@ async function loadGameFeed(feed, retry) {
 		return;
 	}
 	const state = getCurrentGameState();
-	if (isBoxscore && previousStatus !== state.current.gameStatus) {
-		renderGame();
-	} else {
-		renderGameStatus(state);
-		renderActiveTab(state.current, feed);
+	if (!unchanged) {
+		if (isBoxscore && previousStatus !== state.current.gameStatus) {
+			renderGame();
+		} else {
+			renderGameStatus(state);
+			renderActiveTab(state.current, feed);
+		}
 	}
 	if (state.isFinal) {
 		handleFinal();
