@@ -32,7 +32,8 @@ import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-c
 import { initServiceWorker } from "./service-worker-manager.js";
 
 const REFRESH_INTERVAL_MS = 60000;
-const ODDS_REFRESH_MS = 5 * 60000;
+const ODDS_REFRESH_MS = 15 * 60000;
+const ODDS_WINDOW_MS = 48 * 60 * 60000;
 const scoreboard = createScoreboardPoller(updateLive, handleScoreboardError);
 let gameId = "";
 let leagueId = "nba";
@@ -57,7 +58,7 @@ let statsLoading = false;
 let finalStatsTimer = null;
 let scheduleFromCache = false;
 let odds = null;
-let lastOddsRefresh = 0;
+let oddsRefreshAt = 0;
 let activeTab = null;
 let calendarTimer = null;
 
@@ -123,8 +124,13 @@ function getCurrentGameState() {
 	return getGameState(game, { live: liveGame, boxscore, fromCache: scheduleFromCache });
 }
 
-function isCalendarAvailable() {
+function hasScheduledTipoff() {
 	return getCurrentGameState().beforeTipoff && game.gameStatusText !== "TBD" && game.gameStatusText !== "TBA";
+}
+
+function isInOddsWindow() {
+	return leagueId === "nba" && hasScheduledTipoff() &&
+		Date.parse(game.gameDateTimeUTC) - Date.now() <= ODDS_WINDOW_MS;
 }
 
 function applyScheduleData(data) {
@@ -191,28 +197,24 @@ function applyOddsData(data) {
 	) {
 		throw new Error("Invalid game odds");
 	}
+	const updatedAt = Date.parse(data.updatedAt);
+	oddsRefreshAt = Number.isFinite(updatedAt) ? Math.min(updatedAt, Date.now()) + ODDS_REFRESH_MS : 0;
 	odds = selectedOdds;
-}
-
-async function loadCachedOdds() {
-	if (leagueId !== "nba") {
-		return;
-	}
-	await readSnapshot(getApiUrl("/odds", leagueId), (data) => {
-		applyOddsData(data);
-		if (game) {
-			renderOdds();
-		}
-	});
+	renderOdds();
 }
 
 async function loadOdds() {
-	lastOddsRefresh = Date.now();
+	if (!isInOddsWindow() || Date.now() < oddsRefreshAt) {
+		return;
+	}
 	const url = getApiUrl("/odds", leagueId);
+	await readSnapshot(url, applyOddsData);
+	if (scheduleFromCache || !canRefresh() || !isInOddsWindow() || Date.now() < oddsRefreshAt) {
+		return;
+	}
 	try {
 		const data = await fetchApi(url, { cache: "default" });
 		applyOddsData(data);
-		renderOdds();
 		await writeSnapshot(url, Response.json(data));
 	} catch (error) {
 		console.warn("Game odds could not be refreshed:", error);
@@ -345,7 +347,9 @@ async function refreshGame() {
 	try {
 		if (!game) {
 			await loadCachedSchedule();
-			await loadCachedOdds();
+			if (game) {
+				await loadOdds();
+			}
 		}
 		if (!canRefresh()) {
 			if (!game) {
@@ -367,7 +371,7 @@ async function refreshGame() {
 			scoreboard.stop();
 			return;
 		}
-		const { isLive, isFinal, beforeTipoff } = getCurrentGameState();
+		const { isLive, isFinal } = getCurrentGameState();
 		if (isLive) {
 			scoreboard.start(leagueId);
 		} else {
@@ -378,7 +382,7 @@ async function refreshGame() {
 			if (!finalStatsTimer && (boxscore?.gameStatus !== 3 || !isFinalPlayByPlay(playByPlay))) {
 				loadGameStats();
 			}
-		} else if (leagueId === "nba" && beforeTipoff && Date.now() - lastOddsRefresh >= ODDS_REFRESH_MS) {
+		} else if (!isLive) {
 			await loadOdds();
 		}
 	} catch (error) {
@@ -402,7 +406,13 @@ async function refreshGame() {
 			if (game && !scheduleFromCache) {
 				delay = Math.max(LIVE_REFRESH_INTERVAL_MS, scheduleRefreshAt - Date.now());
 				if (getCurrentGameState().beforeTipoff) {
-					delay = Math.min(delay, REFRESH_INTERVAL_MS, Date.parse(game.gameDateTimeUTC) - Date.now());
+					const now = Date.now();
+					const start = Date.parse(game.gameDateTimeUTC);
+					delay = Math.min(delay, REFRESH_INTERVAL_MS, start - now);
+					const nextOdds = Math.max(start - ODDS_WINDOW_MS, oddsRefreshAt);
+					if (leagueId === "nba" && nextOdds > now) {
+						delay = Math.min(delay, nextOdds - now);
+					}
 				}
 			}
 			refreshTimer = setTimeout(refreshGame, delay);
@@ -537,7 +547,7 @@ function renderGame() {
 	}
 	renderRating();
 	clearTimeout(calendarTimer);
-	const calendarVisible = isCalendarAvailable();
+	const calendarVisible = hasScheduledTipoff();
 	calendarButton.classList.toggle("hidden", !calendarVisible);
 	const calendarDelay = date.getTime() - Date.now();
 	if (calendarVisible && calendarDelay <= 2147483647) {
@@ -564,7 +574,7 @@ function renderGame() {
 }
 
 function renderOdds() {
-	const visible = leagueId === "nba" && getCurrentGameState().beforeTipoff && odds !== null;
+	const visible = odds !== null && isInOddsWindow();
 	oddsEl.classList.toggle("hidden", !visible);
 	if (!visible) {
 		return;
@@ -711,7 +721,7 @@ function init() {
 		shareGame(gameId, leagueId, mode, getGameTitle());
 	});
 	calendarButton.addEventListener("click", () => {
-		if (!isCalendarAvailable()) {
+		if (!hasScheduledTipoff()) {
 			renderGame();
 			return;
 		}

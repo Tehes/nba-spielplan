@@ -117,11 +117,11 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Both pages check the scoreboard every 10 seconds from tip-off while visible and online.
     Slow box score or play-by-play requests leave the score and clock free to update.
     A confirmed result stops live polling and triggers a refresh of the shared offline schedule.
-  - Before scheduled NBA tip-off, Overview shows estimated win probabilities when FanDuel odds are
-    available. Team-colored bars and rounded percentages add up to 100%. Odds refresh at most every
-    five minutes while the page is visible, using the endpoint's 60-second HTTP cache.
+  - In the 48 hours before a confirmed NBA tip-off, Overview shows estimated win probabilities
+    when FanDuel odds are available. Team-colored bars and rounded percentages add up to 100%.
+    The page requests fresh odds only while visible and online, once the shared 15-minute cache expires.
   - The detail page saves its schedule and odds in the existing data cache for offline visits.
-    Cached odds appear immediately; successful refreshes replace them, including an empty feed.
+    Cached odds appear immediately. Successful refreshes replace them, including an empty feed.
     Odds are hidden from scheduled tip-off onward and for live, finished, or postponed games.
   - Share on the detail page uses the direct `game.html` URL on the site's current origin, including its game ID,
     league, and language mode. Browsers without native sharing copy the link instead. Social previews
@@ -173,7 +173,7 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 | `/schedule`            | Raw league schedule             | Shared per league and broadcast region, with a separate offline copy on the device.       |
 | `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                       |
 | `/scoreboard`          | Live in-day scoreboard feed     | Schedule and game detail pages share a 10-second cache per league.                       |
-| `/odds`                | Estimated win probabilities     | NBA-only; normalizes FanDuel win odds to 100%; HTTP-cacheable for 60 seconds.             |
+| `/odds`                | Estimated win probabilities     | NBA only. All games share one normalized FanDuel feed for 15 minutes.                     |
 | `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                      |
 | `/backfill-excitement` | Excitement cache warmup         | POST queues a batch of up to eight missing ratings for the active league.                 |
 | `/fetch-excitement`    | Specific cached ratings         | POST reads requested ratings from SQLite and returns `scores` plus `missing`.             |
@@ -205,10 +205,10 @@ while core API payloads use the client's separate data cache.
 The `/odds` endpoint returns `{ updatedAt, games }`. Each game includes `gameId`, `homeTeamId`,
 `awayTeamId`, `homeWinProbability`, and `awayWinProbability`; probabilities are percentages that
 sum to 100. Only FanDuel's US `2way` market is used. Games without valid FanDuel win odds are
-omitted, and an empty feed returns `games: []`. The API shares concurrent requests for fresh odds
-without storing them in SQLite. Responses use `Cache-Control: public, max-age=60`
-without `stale-while-revalidate`. The detail page requests odds with `cache: "default"` and stores
-the latest valid response separately in Cache API storage for offline use.
+omitted, and an empty feed returns `games: []`. The NBA Durable Object stores the entire feed,
+including an empty result, for 15 minutes. Concurrent requests share one upstream fetch.
+HTTP responses carry only the remaining cache lifetime. Each game page uses the original
+`updatedAt` to calculate the same expiry across visits and keeps a separate copy for offline use.
 
 ---
 
