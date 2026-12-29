@@ -51,7 +51,9 @@ const ALLOWED_ORIGINS = new Set([
 
 const BASE_CORS_HEADERS = {
 	"Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-	"Access-Control-Allow-Headers": "Content-Type",
+	"Access-Control-Allow-Headers": "Content-Type, If-None-Match",
+	"Access-Control-Expose-Headers": "ETag, X-Refresh-After, X-Feed-Stale",
+	"Access-Control-Max-Age": "86400",
 	"Vary": "Origin",
 };
 
@@ -60,6 +62,14 @@ const TOP_EXCITEMENT_BATCH_SIZE = 8;
 const TOP_EXCITEMENT_MAX_ITEMS = 10;
 const TOP_EXCITEMENT_MIN_AGE_MS = 6 * 60 * 60 * 1000;
 const TOP_EXCITEMENT_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+const GAME_MAX_DURATION_MS = 195 * 60 * 1000;
+const SCHEDULE_LOOKAHEAD_MS = 3 * 24 * HOUR_MS;
+const GAP_REFRESH_MS = 30 * 60 * 1000;
+const FINAL_RETRY_MS = 60 * 1000;
+const FEED_FALLBACK_MS = 24 * HOUR_MS;
+const LIVE_FEED_TTL_MS = 10_000;
+const FINAL_GAME_TTL_MS = 24 * HOUR_MS;
 
 const teams = JSON.parse(teamsJson);
 
@@ -83,16 +93,39 @@ function getPreviousSeason(season) {
 
 function getSeasonContext(scheduleJson) {
 	const dates = scheduleJson?.leagueSchedule?.gameDates ?? [];
-
-	const hasGames = dates.some((date) => {
-		return (date.games ?? []).some((game) => {
-			const gameDate = new Date(game?.gameDateTimeUTC);
-			return typeof game?.gameId === "string" &&
-				game.gameId.length > 0 &&
-				!Number.isNaN(gameDate.getTime());
-		});
-	});
-	return { candidateSeason: getScheduleSeason(scheduleJson), hasGames };
+	const now = Date.now();
+	let nextStart = Infinity;
+	const openIds = [];
+	let hasGames = false;
+	let finals = 0;
+	for (const date of dates) {
+		for (const game of date.games ?? []) {
+			const start = Date.parse(game?.gameDateTimeUTC);
+			if (typeof game?.gameId !== "string" || !game.gameId || !Number.isFinite(start)) {
+				continue;
+			}
+			hasGames = true;
+			if (game.gameStatus === 3) {
+				finals++;
+			} else if (game.postponedStatus !== "Y" && game.gameStatusText !== "PPD") {
+				// Ignore abandoned fixtures, but keep checking games still marked live.
+				if (game.gameStatus === 2 || start > now - 24 * HOUR_MS) {
+					nextStart = Math.min(nextStart, start);
+					if (start <= now + SCHEDULE_LOOKAHEAD_MS) {
+						openIds.push(game.gameId);
+					}
+				}
+			}
+		}
+	}
+	// A gap can mean that the next playoff dates have not yet been announced.
+	const end = nextStart + GAME_MAX_DURATION_MS;
+	const expires = nextStart > now + SCHEDULE_LOOKAHEAD_MS
+		? now + GAP_REFRESH_MS
+		: end > now
+		? end
+		: now + FINAL_RETRY_MS;
+	return { candidateSeason: getScheduleSeason(scheduleJson), hasGames, expires, finals, openIds };
 }
 
 // The feed service is private. All callers use the same instance, including background batches.
@@ -170,28 +203,38 @@ function respondWithCors(data, origin, cacheMaxAge = 0) {
 	return new Response(JSON.stringify(data), { status: 200, headers });
 }
 
-async function proxyWithCors(url, origin) {
-	const res = await fetchUpstreamResponse(url);
-	if (!res.ok) {
-		await res.body?.cancel();
-		return new Response("Feed unavailable", { status: res.status, headers: withCors(origin) });
-	}
-	const headers = new Headers(withCors(origin, { "content-type": "application/json; charset=utf-8" }));
+function getFeedHeaders(res) {
+	const headers = { "content-type": "application/json; charset=utf-8" };
 	for (const name of ["cache-control", "last-modified", "etag"]) {
 		if (res.headers.has(name)) {
-			headers.set(name, res.headers.get(name));
+			headers[name] = res.headers.get(name);
 		}
 	}
-	return new Response(res.body, { status: res.status, headers });
+	return headers;
 }
 
-async function fetchOptionalUpstream(url, league) {
-	try {
-		return await fetchUpstream(url);
-	} catch (error) {
-		console.warn("[optional upstream unavailable]", league.id, url, error);
-		return null;
+async function getFeedTag(body) {
+	const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
+	const digest = await crypto.subtle.digest("SHA-256", bytes);
+	return `W/"${btoa(String.fromCharCode(...new Uint8Array(digest)))}"`;
+}
+
+async function respondWithSnapshot(req, origin, entry) {
+	const body = entry.body ?? JSON.stringify(entry.payload);
+	const etag = entry.etag ?? await getFeedTag(body);
+	const headers = withCors(origin, {
+		"Content-Type": "application/json; charset=utf-8",
+		"Cache-Control": "no-cache",
+		"ETag": etag,
+		"X-Refresh-After": String(Math.max(0, Math.ceil((entry.expires - Date.now()) / 1000))),
+	});
+	if (entry.stale) {
+		headers["X-Feed-Stale"] = "1";
 	}
+	if (req.headers.get("If-None-Match") === etag) {
+		return new Response(null, { status: 304, headers });
+	}
+	return new Response(body, { headers });
 }
 
 function buildOddsPayload(data) {
@@ -228,33 +271,6 @@ function buildOddsPayload(data) {
 	}
 
 	return { updatedAt: new Date().toISOString(), games };
-}
-
-function respondWithOptionalBracket(data, seriesKey, season, origin) {
-	const series = data?.bracket?.[seriesKey];
-	const available = Array.isArray(series) && series.length > 0;
-
-	if (!available) {
-		return respondWithCors(
-			{
-				season,
-				available: false,
-				bracket: null,
-			},
-			origin,
-			60,
-		);
-	}
-
-	return respondWithCors(
-		{
-			...data,
-			season,
-			available: true,
-		},
-		origin,
-		60,
-	);
 }
 
 function getLeague(url) {
@@ -437,7 +453,13 @@ export class LeagueState extends DurableObject {
 			PRIMARY KEY (season, gameId)
 		)`);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON games(expires)");
-		this.pendingSchedule = null;
+		this.sql.exec(`CREATE TABLE IF NOT EXISTS gameFeeds (
+			gameId TEXT, kind TEXT, body TEXT, headers TEXT, expires INTEGER,
+			PRIMARY KEY (gameId, kind)
+		)`);
+		this.sql.exec("CREATE INDEX IF NOT EXISTS gameFeedExpiry ON gameFeeds(expires)");
+		this.pendingFeeds = new Map();
+		this.liveFeeds = new Map();
 		this.processing = false;
 	}
 
@@ -461,17 +483,261 @@ export class LeagueState extends DurableObject {
 		return season;
 	}
 
-	#loadSchedule() {
-		this.pendingSchedule ??= fetchUpstream(getScheduleUrl(this.league))
-			.then((schedule) => ({ schedule, season: this.updateSeason(getSeasonContext(schedule)) }))
-			.finally(() => {
-				this.pendingSchedule = null;
-			});
-		return this.pendingSchedule;
+	// Store feed data only. CORS headers belong to the individual caller.
+	async #cachedFeed(key, season, load) {
+		const kv = this.ctx.storage.kv;
+		const finals = kv.get("finals");
+		const pendingKey = `${key}:${season}:${finals}`;
+		if (this.pendingFeeds.has(pendingKey)) {
+			return this.pendingFeeds.get(pendingKey);
+		}
+		const cached = kv.get(key);
+		if (cached && cached.season === season && cached.finals === finals) {
+			// A final reported in either broadcast region shortens both schedules' deadlines.
+			const timing = key.startsWith("schedule:") ? kv.get("timing") : null;
+			const expires = Math.min(cached.expires, timing?.expires ?? Infinity);
+			if (expires > Date.now()) {
+				return { ...cached, expires };
+			}
+		}
+		const previous = cached?.season === season ? cached : null;
+		const pending = load(previous).then((entry) => {
+			// A game may have finished while standings or brackets were in flight.
+			entry.finals ??= finals;
+			if (entry.season === kv.get("season") && entry.finals === kv.get("finals") && entry.expires > Date.now()) {
+				kv.put(key, entry);
+			}
+			return entry;
+		}).catch((error) => {
+			if (previous && previous.season === kv.get("season") && Date.now() - previous.expires < FEED_FALLBACK_MS) {
+				console.warn("[feed refresh failed]", this.league.id, key, error);
+				return { ...previous, stale: true, expires: Date.now() + FINAL_RETRY_MS };
+			}
+			throw error;
+		}).finally(() => this.pendingFeeds.delete(pendingKey));
+		this.pendingFeeds.set(pendingKey, pending);
+		return await pending;
+	}
+
+	async getSchedule(regionCode = DEFAULT_BROADCAST_REGION_CODE, validator = null) {
+		const kv = this.ctx.storage.kv;
+		const entry = await this.#cachedFeed(`schedule:${regionCode}`, kv.get("season"), async (previous) => {
+			const response = await fetchUpstreamResponse(getScheduleUrl(this.league, regionCode));
+			if (!response.ok) {
+				await response.body?.cancel();
+				throw new Error(`Schedule unavailable: ${response.status}`);
+			}
+			const body = await response.arrayBuffer();
+			const etag = await getFeedTag(body);
+			const context = getSeasonContext(JSON.parse(new TextDecoder().decode(body)));
+			const season = this.updateSeason(context);
+			if (!context.hasGames || context.candidateSeason !== season) {
+				throw new Error("Schedule missing games or behind active season");
+			}
+			// A temporary CDN regression must not erase results or block later corrections indefinitely.
+			if (
+				previous?.season === season && context.finals < previous.finals &&
+				Date.now() - previous.expires < FEED_FALLBACK_MS
+			) {
+				throw new Error("Schedule missing confirmed results");
+			}
+			if (kv.get("finals") !== context.finals) {
+				kv.put("finals", context.finals);
+			}
+			const { openIds } = context;
+			const pending = (kv.get("timing")?.pending ?? []).filter((id) => openIds.includes(id));
+			const expires = pending.length ? Date.now() + FINAL_RETRY_MS : context.expires;
+			kv.put("timing", { expires, openIds, pending, regionCode });
+			return { season, finals: context.finals, expires, body, etag };
+		});
+		// Avoid transferring the full season over RPC for an unchanged client copy.
+		return validator && entry.etag === validator ? { ...entry, body: null } : entry;
+	}
+
+	observeFinals(gameIds) {
+		// The detail page stops polling after a final. Discard its previous live stats immediately.
+		for (const gameId of gameIds) {
+			this.liveFeeds.delete(`boxscore:${gameId}`);
+			this.liveFeeds.delete(`playbyplay:${gameId}`);
+		}
+		const kv = this.ctx.storage.kv;
+		const timing = kv.get("timing");
+		if (!timing) {
+			return;
+		}
+		const added = gameIds.filter((id) => timing.openIds.includes(id) && !timing.pending.includes(id));
+		if (added.length) {
+			timing.pending.push(...added);
+			timing.expires = 0;
+			kv.put("timing", timing);
+		}
+	}
+
+	#nextCheck() {
+		const expires = this.ctx.storage.kv.get("timing")?.expires;
+		return expires > Date.now() ? expires : Date.now() + GAP_REFRESH_MS;
 	}
 
 	async getSeason() {
-		return this.ctx.storage.kv.get("season") ?? (await this.#loadSchedule()).season;
+		const kv = this.ctx.storage.kv;
+		const season = kv.get("season");
+		if (season) {
+			return season;
+		}
+		try {
+			return (await this.getSchedule()).season;
+		} catch (error) {
+			// An empty preseason schedule can establish the previous season without being cacheable.
+			const previous = kv.get("season");
+			if (!previous) {
+				throw error;
+			}
+			console.warn("[season fallback]", this.league.id, error);
+			return previous;
+		}
+	}
+
+	async getStandings() {
+		const league = this.league;
+		const season = await this.getSeason();
+		return this.#cachedFeed("standings", season, async () => {
+			const teamTricodeById = getTeamTricodes(league.id);
+			const data = await fetchUpstream(getOfficialStandingsUrl(season, league));
+			const payload = buildStandingsFromOfficialData(data, season, teamTricodeById);
+			if (league.id === "nba") {
+				const divisionsData = await fetchUpstream(getOfficialStandingsUrl(season, league, "div"));
+				payload.divisions = buildDivisionsFromOfficialData(divisionsData, teamTricodeById);
+			}
+			return { season, expires: this.#nextCheck(), payload };
+		});
+	}
+
+	async getBracket(key) {
+		const season = await this.getSeason();
+		const isCup = key === "istbracket";
+		const year = getSeasonStartYear(season);
+		const file = isCup ? "ISTBracket" : "PlayoffBracket";
+		const url = `${this.league.scheduleBaseUrl}/brackets/${year}/${file}.json`;
+		try {
+			const entry = await this.#cachedFeed(key, season, async (previous) => {
+				const response = await fetchUpstreamResponse(url);
+				let data = null;
+				if (response.ok) {
+					data = await response.json();
+					const series = data?.bracket?.[isCup ? "istBracketSeries" : "playoffBracketSeries"];
+					if (!Array.isArray(series) || (!series.length && previous?.data)) {
+						throw new Error("Invalid bracket");
+					}
+					if (!series.length) {
+						data = null;
+					}
+				} else {
+					await response.body?.cancel();
+					// Before publication the CDN commonly returns 403 instead of 404.
+					if (previous?.data || (response.status !== 403 && response.status !== 404)) {
+						throw new Error(`Bracket unavailable: ${response.status}`);
+					}
+				}
+				return { season, expires: this.#nextCheck(), data };
+			});
+			const payload = entry.data
+				? { ...entry.data, season, available: true }
+				: { season, available: false, bracket: null };
+			return { payload, expires: entry.expires, stale: entry.stale };
+		} catch (error) {
+			console.warn("[optional upstream unavailable]", this.league.id, url, error);
+			return {
+				payload: { season, available: false, bracket: null },
+				expires: Date.now() + FINAL_RETRY_MS,
+				stale: true,
+			};
+		}
+	}
+
+	async getGameFeed(kind, gameId = "") {
+		const key = `${kind}:${gameId}`;
+		if (this.pendingFeeds.has(key)) {
+			return this.pendingFeeds.get(key);
+		}
+		const now = Date.now();
+		const live = this.liveFeeds.get(key);
+		if (live?.expires > now) {
+			return live.feed;
+		}
+		if (gameId) {
+			const [cached] = this.sql.exec(
+				"SELECT body, headers FROM gameFeeds WHERE gameId = ? AND kind = ? AND expires > ?",
+				gameId,
+				kind,
+				now,
+			);
+			if (cached) {
+				return { body: cached.body, headers: JSON.parse(cached.headers), status: 200, final: true };
+			}
+		}
+		const pending = this.#loadGameFeed(kind, gameId).then((feed) => {
+			if (feed.status === 200 && !feed.final) {
+				const fetchedAt = Date.now();
+				for (const [id, entry] of this.liveFeeds) {
+					if (entry.expires <= fetchedAt) {
+						this.liveFeeds.delete(id);
+					}
+				}
+				// Keep the ten-second window shared instead of restarting it in each browser.
+				feed.headers["cache-control"] = "no-store";
+				this.liveFeeds.set(key, { feed, expires: fetchedAt + LIVE_FEED_TTL_MS });
+			}
+			return feed;
+		}).finally(() => this.pendingFeeds.delete(key));
+		this.pendingFeeds.set(key, pending);
+		return await pending;
+	}
+
+	async #loadGameFeed(kind, gameId) {
+		const boxscore = kind === "boxscore";
+		const base = boxscore ? this.league.boxscoreBaseUrl : this.league.playByPlayBaseUrl;
+		const url = kind === "scoreboard" ? this.league.scoreboardUrl : `${base}${gameId}.json`;
+		const response = await fetchUpstreamResponse(url);
+		if (!response.ok) {
+			await response.body?.cancel();
+			return { status: response.status, body: "Feed unavailable", final: false };
+		}
+		const body = await response.text();
+		const headers = getFeedHeaders(response);
+		const { game, scoreboard } = JSON.parse(body);
+		if (kind === "scoreboard") {
+			if (!Array.isArray(scoreboard?.games)) {
+				throw new Error("Invalid scoreboard feed");
+			}
+			const finals = scoreboard.games.filter((game) => game.gameStatus === 3).map((game) => game.gameId);
+			if (finals.length) {
+				this.observeFinals(finals);
+			}
+			return { status: response.status, body, headers, final: false };
+		}
+		if (
+			game?.gameId !== gameId ||
+			(boxscore ? !game.awayTeam || !game.homeTeam : !Array.isArray(game.actions))
+		) {
+			throw new Error(`Invalid ${kind} feed for ${gameId}`);
+		}
+		// Play-by-play has no gameStatus. A period end alone can still lead to overtime.
+		const last = game.actions?.at(-1);
+		const final = boxscore ? game.gameStatus === 3 : last?.actionType === "game" && last.subType === "end";
+		if (final) {
+			this.observeFinals([gameId]);
+			const now = Date.now();
+			this.sql.exec("DELETE FROM gameFeeds WHERE expires <= ?", now);
+			this.sql.exec(
+				"INSERT OR REPLACE INTO gameFeeds (gameId, kind, body, headers, expires) VALUES (?, ?, ?, ?, ?)",
+				gameId,
+				kind,
+				body,
+				JSON.stringify(headers),
+				now + FINAL_GAME_TTL_MS,
+			);
+		}
+		return { status: response.status, body, headers, final };
 	}
 
 	async topExcitement(limit) {
@@ -526,7 +792,9 @@ export class LeagueState extends DurableObject {
 
 	async backfillExcitement() {
 		const league = this.league;
-		const { schedule, season } = await this.#loadSchedule();
+		const region = this.ctx.storage.kv.get("timing")?.regionCode;
+		const { body, season } = await this.getSchedule(region);
+		const schedule = JSON.parse(new TextDecoder().decode(body));
 		const eligible = season === getScheduleSeason(schedule) ? getTopExcitementEligibleGames(schedule, league) : [];
 		this.sql.exec("DELETE FROM games WHERE expires <= ?", Date.now());
 		const rows = this.sql.exec("SELECT gameId FROM games WHERE season = ?", season);
@@ -553,8 +821,12 @@ export class LeagueState extends DurableObject {
 		try {
 			for (const game of batch) {
 				try {
-					const data = await fetchUpstream(`${league.playByPlayBaseUrl}${game.gameId}.json`);
-					const excitement = computeGameExcitement(data, league.id);
+					const feed = await this.getGameFeed("playbyplay", game.gameId);
+					if (!feed.final) {
+						console.warn("[excitement backfill] final play-by-play unavailable", game.gameId, feed.status);
+						continue;
+					}
+					const excitement = computeGameExcitement(JSON.parse(feed.body), league.id);
 					const record = buildTopExcitementGameRecord(game, league, season, excitement);
 					this.sql.exec(
 						"INSERT OR REPLACE INTO games (season, gameId, excitement, gameDate, expires, record) VALUES (?, ?, ?, ?, ?, ?)",
@@ -745,18 +1017,9 @@ async function routeRequest(req) {
 			});
 		}
 		const state = env.LEAGUES.getByName(league.id);
-		// --- /schedule: fetch fresh ---
 		if (PATH === "/schedule") {
-			const response = await proxyWithCors(getScheduleUrl(league, getBroadcastRegionCode(url)), origin);
-			if (response.ok) {
-				try {
-					const schedule = await response.clone().json();
-					await state.updateSeason(getSeasonContext(schedule));
-				} catch (error) {
-					console.warn("[season update failed]", league.id, error);
-				}
-			}
-			return response;
+			const entry = await state.getSchedule(getBroadcastRegionCode(url), req.headers.get("If-None-Match"));
+			return await respondWithSnapshot(req, origin, entry);
 		}
 
 		if (PATH === "/odds") {
@@ -800,50 +1063,23 @@ async function routeRequest(req) {
 			return await handleFetchExcitement(req, origin, state);
 		}
 
-		// --- /standings: fetch fresh ---
 		if (PATH === "/standings") {
-			const teamTricodeById = getTeamTricodes(league.id);
-			const seasonString = await state.getSeason();
-			const standingsUrl = getOfficialStandingsUrl(seasonString, league);
-			const data = await fetchUpstream(standingsUrl);
-			const payload = buildStandingsFromOfficialData(data, seasonString, teamTricodeById);
-			if (league.id === "nba") {
-				const divisionsUrl = getOfficialStandingsUrl(seasonString, league, "div");
-				const divisionsData = await fetchUpstream(divisionsUrl);
-				payload.divisions = buildDivisionsFromOfficialData(divisionsData, teamTricodeById);
-			}
-			console.log("[/standings] official season", league.id, payload.season);
-			return respondWithCors(payload, origin, 60);
+			return await respondWithSnapshot(req, origin, await state.getStandings());
 		}
 
-		// --- /playoffbracket: use active season ---
-		if (PATH === "/playoffbracket") {
-			const seasonString = await state.getSeason();
-			const year = getSeasonStartYear(seasonString);
-			const playoffUrl = `${league.scheduleBaseUrl}/brackets/${year}/PlayoffBracket.json`;
-			const data = await fetchOptionalUpstream(playoffUrl, league);
-			return respondWithOptionalBracket(data, "playoffBracketSeries", seasonString, origin);
+		if (PATH === "/playoffbracket" || PATH === "/istbracket") {
+			return await respondWithSnapshot(req, origin, await state.getBracket(PATH.slice(1)));
 		}
 
-		// --- /istbracket: use active season ---
-		if (PATH === "/istbracket") {
-			const seasonString = await state.getSeason();
-			const year = getSeasonStartYear(seasonString);
-			const istBracketUrl = `https://cdn.nba.com/static/json/staticData/brackets/${year}/ISTBracket.json`;
-			const data = await fetchOptionalUpstream(istBracketUrl, league);
-			return respondWithOptionalBracket(data, "istBracketSeries", seasonString, origin);
-		}
-
-		// --- /scoreboard: no cache, always live ---
 		if (PATH === "/scoreboard") {
-			return await proxyWithCors(league.scoreboardUrl, origin);
+			const { body, status, headers } = await state.getGameFeed("scoreboard");
+			return new Response(body, { status, headers: withCors(origin, headers) });
 		}
 
-		// --- /boxscore/:gameId: no cache, always live ---
-		if (PATH.startsWith("/boxscore/")) {
-			const gameId = PATH.slice("/boxscore/".length);
-
-			// Basic validation so invalid IDs do not reach the upstream feed.
+		if (PATH.startsWith("/boxscore/") || PATH.startsWith("/playbyplay/")) {
+			const separator = PATH.indexOf("/", 1);
+			const kind = PATH.slice(1, separator);
+			const gameId = PATH.slice(separator + 1);
 			if (!/^\d{10}$/.test(gameId)) {
 				return new Response("Invalid gameId", {
 					status: 400,
@@ -853,26 +1089,8 @@ async function routeRequest(req) {
 				});
 			}
 
-			const boxscoreUrl = `${league.boxscoreBaseUrl}${gameId}.json`;
-			return await proxyWithCors(boxscoreUrl, origin);
-		}
-
-		// --- /playbyplay/:gameId: no cache, always live ---
-		if (PATH.startsWith("/playbyplay/")) {
-			const gameId = PATH.slice("/playbyplay/".length);
-
-			// Basic validation so invalid IDs do not reach the upstream feed.
-			if (!/^\d{10}$/.test(gameId)) {
-				return new Response("Invalid gameId", {
-					status: 400,
-					headers: withCors(origin, {
-						"content-type": "text/plain; charset=utf-8",
-					}),
-				});
-			}
-
-			const playbyplayUrl = `${league.playByPlayBaseUrl}${gameId}.json`;
-			return await proxyWithCors(playbyplayUrl, origin);
+			const { body, status, headers } = await state.getGameFeed(kind, gameId);
+			return new Response(body, { status, headers: withCors(origin, headers) });
 		}
 
 		return new Response("Not Found", {

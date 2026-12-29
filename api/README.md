@@ -10,13 +10,67 @@ One `FeedContainer` Durable Object starts the private [Deno service](container.j
 on demand. Its image includes the pinned impit client and its Linux binary.
 The service only accepts feed URLs from the Worker for the NBA and WNBA CDNs
 and the NBA stats host. Concurrent reads of the same URL share one request.
-After the read finishes, a new request fetches fresh data. The container
-can stop after 90 seconds of inactivity.
+The container can stop after 90 seconds of inactivity.
 
 The Worker normalizes standings and odds, handles missing brackets and
 bundles [team data](../data/teams.json) and the [rating module](../js/excitement.js).
 The [legacy Deno Deploy entry point](main.js) remains available for clients
 using the old URL. The Worker has no dependency on that deployment.
+
+## Shared feed cache
+
+`LeagueState` keeps the following entries in its SQLite-backed key-value store.
+Requests for the same entry share a refresh. Only a request for missing or
+expired data triggers a refresh. There are no scheduled container starts.
+
+| Data | When to check again on demand |
+| --- | --- |
+| Schedule | A new final reported by the scoreboard, box score or play-by-play, or 3 h 15 min after the next tip-off |
+| No known game in the next three days | After 30 minutes, so newly scheduled playoff games can appear |
+| Schedule still missing a reported final or past the game window | After one minute |
+| Standings and brackets | At the schedule deadline or when the schedule's final count changes, including unpublished brackets (403, 404 or empty series) |
+
+NBA and WNBA have separate stores. The schedule has one entry for Germany
+(also used by `region=none`) and one for the US. Ratings backfill reuses the
+last refreshed region. A new season excludes every previous-season snapshot.
+Odds retain their separate 60-second HTTP cache.
+
+The PWA renders its offline copy first. When opened or brought to the
+foreground, it sends the stored `ETag` as `If-None-Match`. A matching
+version returns HTTP 304 without a body. Both 200 and 304 responses include
+`X-Refresh-After` in seconds. A visible tab checks again when due or when
+it sees a new final. No timer runs on the server.
+
+If a refresh fails, the Worker can reuse a same-season snapshot for up to
+24 hours after expiry. This also covers a temporary drop in the number of
+finals for that region. The Worker sets `X-Feed-Stale: 1` and retries on
+the next request. The browser keeps its last successful copy.
+
+### Live feeds
+
+Each `LeagueState` holds the scoreboard and non-final box scores and
+play-by-play in memory for 10 seconds. The scoreboard is shared across the
+league. Game details are keyed by game ID and feed type. Concurrent requests
+share one fetch. Cache hits do not extend the window, and only the next
+request after expiry fetches new data. Failed requests are never cached.
+
+Visible pages wait 10 seconds after each live refresh before polling again.
+Live responses use `Cache-Control: no-store` to avoid a second browser cache
+window. A final reported by the scoreboard or a game feed clears that game's
+live detail entries immediately.
+
+### Completed games
+
+Each league's SQLite `gameFeeds` table caches box scores and play-by-play
+independently by game ID and feed type. The box score must have
+`gameStatus === 3`. The final play-by-play action must be `game/end`.
+A period ending can still lead to overtime.
+
+The 24-hour window starts when the final feed is fetched. Reads, season
+changes and other games finishing do not reset it. Expired entries cannot
+be served, even on errors. The next final feed write removes expired rows.
+Game details and rating backfill share cached and in-flight play-by-play
+requests. Incomplete play-by-play leaves the game eligible for a later batch.
 
 ## Ratings
 
@@ -82,3 +136,15 @@ for league in nba wnba; do
     curl -fsS -X POST -H 'Origin: http://127.0.0.1:5500' "$url/backfill-excitement?league=$league"
 done
 ```
+
+To check container sleep between games, warm `/schedule`, `/standings`,
+`/playoffbracket` and (for NBA) `/istbracket` for one league. Wait for the
+container to stop, then repeat those requests with the same region and
+confirm the instance stays stopped. Avoid the full check script during
+this interval because it intentionally requests live feeds.
+
+For a completed game, fetch `/boxscore/:id` and `/playbyplay/:id` twice, with
+the second pair after the container stops. Both should work without waking
+it. For a newly rated game, the first play-by-play request after backfill
+should also work with the container asleep. During a live game, repeat the
+same request within 10 seconds and check for a single container fetch.
