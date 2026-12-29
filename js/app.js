@@ -789,6 +789,11 @@ function updateLive(gamesById) {
 	renderTodaysGames();
 	updateBrackets();
 	if (newFinal) {
+		if (!isSelectedDayToday()) {
+			renderMoreGames();
+		}
+		// Keep the refresh due if the tab is hidden before a pending reload can start.
+		refreshAt = 0;
 		if (loading) {
 			refreshPending = true;
 		} else {
@@ -2106,7 +2111,12 @@ async function loadData() {
 			rerenderLocalizedUi();
 			loadTopExcitementGames();
 		}
-		if (!fresh || !activeSeason || !canRefresh()) {
+		if (!fresh || !activeSeason) {
+			return;
+		}
+		if (!canRefresh()) {
+			// The schedule deadline does not cover the related feeds we skipped.
+			refreshAt = 0;
 			return;
 		}
 		await Promise.all(getRelatedFeeds().map(([url, apply]) => refresh(url, apply)));
@@ -2128,6 +2138,18 @@ async function loadData() {
 				loadData();
 			}
 		}
+	}
+}
+
+function refreshIfDue() {
+	if (!canRefresh()) {
+		return;
+	}
+	if (shouldRerender()) {
+		rerenderLocalizedUi();
+	}
+	if (Date.now() >= refreshAt) {
+		loadData();
 	}
 }
 
@@ -2255,31 +2277,17 @@ function init() {
 	});
 
 	document.addEventListener("DOMContentLoaded", loadData);
-	listenForFeedActivity(() => {
-		if (shouldRerender()) {
-			rerenderLocalizedUi();
-		}
-		loadData();
-	}, () => {
+	listenForFeedActivity(refreshIfDue, () => {
 		scoreboard.stop();
 		if (!navigator.onLine && scheduleGames.length) {
+			refreshAt = 0;
 			scheduleFromCache = true;
 			showRequestWarning();
 			rerenderLocalizedUi();
 		}
 	});
 
-	setInterval(() => {
-		if (!canRefresh()) {
-			return;
-		}
-		if (shouldRerender()) {
-			rerenderLocalizedUi();
-		}
-		if (Date.now() >= refreshAt) {
-			loadData();
-		}
-	}, LIVE_REFRESH_INTERVAL_MS);
+	setInterval(refreshIfDue, LIVE_REFRESH_INTERVAL_MS);
 }
 
 /* --------------------------------------------------------------------------------------------------

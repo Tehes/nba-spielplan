@@ -81,7 +81,8 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - English users in the US can be sent straight to `https://nba-spielplan.de/?mode=en-us`.
   - Preferences for league, mode, “show scores”, “show game rating”, and “prime time only”
     persist in `localStorage`.
-  - Data automatically refreshes when the tab becomes visible or when a new day starts.
+  - Live scores resume immediately when you return to the schedule. The app reuses up-to-date
+    schedules, standings and brackets.
 
 - **Game details**
   - Open when clicking a game card.
@@ -152,7 +153,7 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
 
 - **App-like experience**
   - Can be added to the Homescreen and behaves like a native app.
-  - Auto-refreshes on day changes and tab visibility.
+  - Updates the schedule view when a new day starts.
 
 - **Privacy-first**
   - No ads or advertising trackers.

@@ -34,11 +34,13 @@ NBA and WNBA have separate stores. The schedule has one entry for Germany
 (also used by `region=none`) and one for the US. Ratings backfill reuses the
 last refreshed region. A new season excludes every previous-season snapshot.
 
-The PWA renders its offline copy first. When opened or brought to the
-foreground, it sends the stored `ETag` as `If-None-Match`. A matching
+The PWA renders its offline copy first. On opening a page, it sends
+the stored `ETag` as `If-None-Match`. A matching
 version returns HTTP 304 without a body. Both 200 and 304 responses include
-`X-Refresh-After` in seconds. A visible tab checks again when due or when
-it sees a new final. No timer runs on the server.
+`X-Refresh-After` in seconds. On returning to the foreground, the schedule
+page resumes live scores immediately for games in progress. It rechecks
+the schedule, standings and brackets when due, after going offline, after
+an interrupted refresh or when it sees a new final. No timer runs on the server.
 
 If a refresh fails, the Worker can reuse a same-season snapshot for up to
 24 hours after expiry. This also covers a temporary drop in the number of
