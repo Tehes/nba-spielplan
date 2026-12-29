@@ -34,6 +34,11 @@ NBA and WNBA have separate stores. The schedule has one entry for Germany
 (also used by `region=none`) and one for the US. Ratings backfill reuses the
 last refreshed region. A new season excludes every previous-season snapshot.
 
+Schedules and completed game feeds are stored as compact, gzip-compressed
+JSON with all fields intact. Compression is internal to the Durable Object.
+Existing uncompressed entries remain readable until their normal refresh.
+The schedule ETag covers the compact JSON. A matching ETag skips decompression.
+
 The PWA renders its offline copy first. On opening a page, it sends
 the stored `ETag` as `If-None-Match`. A matching
 version returns HTTP 304 without a body. Both 200 and 304 responses include
@@ -74,6 +79,9 @@ Each league's SQLite `gameFeeds` table caches box scores and play-by-play
 independently by game ID and feed type. The box score must have
 `gameStatus === 3`. The final play-by-play action must be `game/end`.
 A period ending can still lead to overtime.
+
+New entries use a gzip BLOB in the existing `body` column. SQLite also
+accepts these BLOBs in older tables where the column was declared as TEXT.
 
 The 24-hour window starts when the final feed is fetched. Reads, season
 changes and other games finishing do not reset it. Expired entries cannot

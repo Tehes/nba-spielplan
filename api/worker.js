@@ -214,6 +214,16 @@ function getFeedHeaders(res) {
 	return headers;
 }
 
+function compressFeed(body) {
+	const stream = new Response(body).body.pipeThrough(new CompressionStream("gzip"));
+	return new Response(stream).arrayBuffer();
+}
+
+function decompressFeed(body) {
+	const stream = new Response(body).body.pipeThrough(new DecompressionStream("gzip"));
+	return new Response(stream);
+}
+
 async function getFeedTag(body) {
 	const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
 	const digest = await crypto.subtle.digest("SHA-256", bytes);
@@ -461,7 +471,7 @@ export class LeagueState extends DurableObject {
 		}
 		this.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON games(expires)");
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS gameFeeds (
-			gameId TEXT, kind TEXT, body TEXT, headers TEXT, expires INTEGER,
+			gameId TEXT, kind TEXT, body BLOB, headers TEXT, expires INTEGER,
 			PRIMARY KEY (gameId, kind)
 		)`);
 		this.sql.exec("CREATE INDEX IF NOT EXISTS gameFeedExpiry ON gameFeeds(expires)");
@@ -508,11 +518,12 @@ export class LeagueState extends DurableObject {
 			}
 		}
 		const previous = cached?.season === season ? cached : null;
-		const pending = load(previous).then((entry) => {
+		const pending = load(previous).then(({ gzipBody, ...entry }) => {
 			// A game may have finished while standings or brackets were in flight.
 			entry.finals ??= finals;
 			if (entry.season === kv.get("season") && entry.finals === kv.get("finals") && entry.expires > Date.now()) {
-				kv.put(key, entry);
+				// Share the fresh body with waiting callers without decompressing it again.
+				kv.put(key, gzipBody ? { ...entry, body: gzipBody, encoding: "gzip" } : entry);
 			}
 			return entry;
 		}).catch((error) => {
@@ -528,15 +539,17 @@ export class LeagueState extends DurableObject {
 
 	async getSchedule(regionCode = DEFAULT_BROADCAST_REGION_CODE, validator = null) {
 		const kv = this.ctx.storage.kv;
-		const entry = await this.#cachedFeed(`schedule:${regionCode}`, kv.get("season"), async (previous) => {
+		const key = `schedule:${regionCode}`;
+		const { encoding, ...entry } = await this.#cachedFeed(key, kv.get("season"), async (previous) => {
 			const response = await fetchUpstreamResponse(getScheduleUrl(this.league, regionCode));
 			if (!response.ok) {
 				await response.body?.cancel();
 				throw new Error(`Schedule unavailable: ${response.status}`);
 			}
-			const body = await response.arrayBuffer();
-			const etag = await getFeedTag(body);
-			const context = getSeasonContext(JSON.parse(new TextDecoder().decode(body)));
+			const schedule = await response.json();
+			const body = new TextEncoder().encode(JSON.stringify(schedule)).buffer;
+			const [etag, gzipBody] = await Promise.all([getFeedTag(body), compressFeed(body)]);
+			const context = getSeasonContext(schedule);
 			const season = this.updateSeason(context);
 			if (!context.hasGames || context.candidateSeason !== season) {
 				throw new Error("Schedule missing games or behind active season");
@@ -555,10 +568,15 @@ export class LeagueState extends DurableObject {
 			const pending = (kv.get("timing")?.pending ?? []).filter((id) => openIds.includes(id));
 			const expires = pending.length ? Date.now() + FINAL_RETRY_MS : context.expires;
 			kv.put("timing", { expires, openIds, pending, regionCode });
-			return { season, finals: context.finals, expires, body, etag };
+			return { season, finals: context.finals, expires, body, etag, gzipBody };
 		});
-		// Avoid transferring the full season over RPC for an unchanged client copy.
-		return validator && entry.etag === validator ? { ...entry, body: null } : entry;
+		// Unchanged client copies need neither decompression nor an RPC body.
+		if (validator && entry.etag === validator) {
+			entry.body = null;
+		} else if (encoding === "gzip") {
+			entry.body = await decompressFeed(entry.body).arrayBuffer();
+		}
+		return entry;
 	}
 
 	observeFinals(gameIds) {
@@ -699,7 +717,9 @@ export class LeagueState extends DurableObject {
 				now,
 			);
 			if (cached) {
-				return { body: cached.body, headers: JSON.parse(cached.headers), status: 200, final: true };
+				// Existing TEXT rows expire normally. New rows contain gzip BLOBs.
+				const body = typeof cached.body === "string" ? cached.body : await decompressFeed(cached.body).text();
+				return { body, headers: JSON.parse(cached.headers), status: 200, final: true };
 			}
 		}
 		const pending = this.#loadGameFeed(kind, gameId).then((feed) => {
@@ -729,9 +749,10 @@ export class LeagueState extends DurableObject {
 			await response.body?.cancel();
 			return { status: response.status, body: "Feed unavailable", final: false };
 		}
-		const body = await response.text();
+		let body = await response.text();
 		const headers = getFeedHeaders(response);
-		const { game, scoreboard } = JSON.parse(body);
+		const data = JSON.parse(body);
+		const { game, scoreboard } = data;
 		if (kind === "scoreboard") {
 			if (!Array.isArray(scoreboard?.games)) {
 				throw new Error("Invalid scoreboard feed");
@@ -754,12 +775,18 @@ export class LeagueState extends DurableObject {
 		if (final) {
 			this.observeFinals([gameId]);
 			const now = Date.now();
+			body = JSON.stringify(data);
+			const gzipBody = await compressFeed(body);
+			// A compact representation can share only a weak validator with the upstream JSON.
+			if (headers.etag?.startsWith('"')) {
+				headers.etag = `W/${headers.etag}`;
+			}
 			this.sql.exec("DELETE FROM gameFeeds WHERE expires <= ?", now);
 			this.sql.exec(
 				"INSERT OR REPLACE INTO gameFeeds (gameId, kind, body, headers, expires) VALUES (?, ?, ?, ?, ?)",
 				gameId,
 				kind,
-				body,
+				gzipBody,
 				JSON.stringify(headers),
 				now + FINAL_GAME_TTL_MS,
 			);
