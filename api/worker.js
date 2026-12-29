@@ -60,7 +60,6 @@ const BASE_CORS_HEADERS = {
 const TOP_EXCITEMENT_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const TOP_EXCITEMENT_BATCH_SIZE = 15;
 const TOP_EXCITEMENT_MAX_ITEMS = 10;
-const TOP_EXCITEMENT_MIN_AGE_MS = 6 * 60 * 60 * 1000;
 const TOP_EXCITEMENT_RECENT_WINDOW_MS = 48 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
 const GAME_MAX_DURATION_MS = 195 * 60 * 1000;
@@ -357,27 +356,21 @@ function getTopExcitementLimit(url) {
 	return Math.min(TOP_EXCITEMENT_MAX_ITEMS, Math.floor(rawLimit));
 }
 
-function getTopExcitementEligibleGames(schedule, league, now) {
+function getTopExcitementEligibleGames(schedule, league) {
 	const eligible = [];
-	let nextCheck = now + TOP_EXCITEMENT_TTL_MS;
 	for (const date of schedule.leagueSchedule.gameDates) {
 		for (const game of date.games ?? []) {
 			if (
-				game?.gameStatus !== 3 || typeof game.gameId !== "string" ||
-				!league.topExcitementPrefixes.has(game.gameId.slice(0, 3))
+				game?.gameStatus === 3 && typeof game.gameId === "string" &&
+				league.topExcitementPrefixes.has(game.gameId.slice(0, 3)) &&
+				Number.isFinite(Date.parse(game.gameDateTimeUTC))
 			) {
-				continue;
-			}
-			const eligibleAt = Date.parse(game.gameDateTimeUTC) + TOP_EXCITEMENT_MIN_AGE_MS;
-			if (eligibleAt <= now) {
 				eligible.push(game);
-			} else if (eligibleAt < nextCheck) {
-				nextCheck = eligibleAt;
 			}
 		}
 	}
 	eligible.sort((a, b) => Date.parse(b.gameDateTimeUTC) - Date.parse(a.gameDateTimeUTC));
-	return { eligible, nextCheck };
+	return eligible;
 }
 
 function getNbaRecapUrl(gameId, awayTeamTricode, homeTeamTricode) {
@@ -910,7 +903,8 @@ export class LeagueState extends DurableObject {
 			const season = kv.get("season");
 			const finals = kv.get("finals");
 			const meta = kv.get(`meta:${season}`);
-			if (meta?.ratingVersion === EXCITEMENT_VERSION && meta.finals === finals && meta.nextCheck > now) {
+			// Ignore older nextCheck timestamps that included a delay after tip-off.
+			if (meta?.ratingVersion === EXCITEMENT_VERSION && meta.finals === finals && meta.recheckAt > now) {
 				return;
 			}
 
@@ -926,7 +920,8 @@ export class LeagueState extends DurableObject {
 			const schedule = entry.encoding === "gzip"
 				? await decompressFeed(entry.body).json()
 				: JSON.parse(new TextDecoder().decode(entry.body));
-			let { eligible, nextCheck } = getTopExcitementEligibleGames(schedule, league, now);
+			const eligible = getTopExcitementEligibleGames(schedule, league);
+			let recheckAt = now + TOP_EXCITEMENT_TTL_MS;
 			this.sql.exec("DELETE FROM games WHERE expires <= ?", now);
 			const rows = this.sql.exec(
 				"SELECT gameId, expires FROM games WHERE season = ? AND ratingVersion = ?",
@@ -936,7 +931,7 @@ export class LeagueState extends DurableObject {
 			const cached = new Set();
 			for (const row of rows) {
 				cached.add(row.gameId);
-				nextCheck = Math.min(nextCheck, row.expires);
+				recheckAt = Math.min(recheckAt, row.expires);
 			}
 			const batch = selectTopExcitementBatch(eligible, cached);
 			for (const game of batch) {
@@ -968,13 +963,13 @@ export class LeagueState extends DurableObject {
 				}
 			}
 			if (eligible.some((game) => !cached.has(game.gameId))) {
-				nextCheck = Math.min(nextCheck, Date.now() + FINAL_RETRY_MS);
+				recheckAt = Math.min(recheckAt, Date.now() + FINAL_RETRY_MS);
 			}
 			kv.put(`meta:${season}`, {
 				ratingVersion: EXCITEMENT_VERSION,
 				eligibleCount: eligible.length,
 				finals,
-				nextCheck,
+				recheckAt,
 				updatedAt: new Date().toISOString(),
 			});
 		} catch (error) {

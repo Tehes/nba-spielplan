@@ -105,13 +105,14 @@ object names across deployments.
 After a successful foreground container
 fetch, the league can process up to 15 missing ratings in the background.
 Cache hits never trigger a batch. Only one batch per league can run at a time.
-It requires a fresh stored schedule and considers finished games from six
-hours after tip-off. It shares cached and pending play-by-play with visitors.
+Games qualify as soon as the fresh stored schedule marks them as final.
+The batch shares cached and pending play-by-play with visitors and only
+saves a rating when the last action is `game/end`.
 Before each additional fetch, `FeedContainer` checks that the container is
 still running. If it has stopped, the batch ends without restarting it.
 
-The league records when another game becomes eligible or a rating expires
-(365 days). A change in the final count, season or rating version also
+The league records when the next rating expires (after 365 days).
+A change in the final count, season or rating version also
 allows a new check. If games remain, the next foreground container fetch
 after a minute can resume the work. There is no timer. Older clients can
 still POST to `/backfill-excitement` and receive `processingQueued: false`
