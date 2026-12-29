@@ -1,4 +1,6 @@
 // Read-only checks for the live Worker. Backfill is tested separately.
+import { EXCITEMENT_VERSION } from "../js/excitement.js";
+
 const base = "https://nba-spielplan.tehes.workers.dev";
 const origin = "https://nba-spielplan.de";
 
@@ -31,7 +33,7 @@ async function checkLeague(league) {
 		!standings.east.length || !standings.west.length ||
 		(league === "nba" && Object.keys(standings.divisions).length !== 6) ||
 		!top.season || top.league !== league || top.season !== standings.season || top.season !== playoff.season ||
-		top.items.length !== Math.min(top.cachedCount, 10)
+		top.ratingVersion !== EXCITEMENT_VERSION || top.items.length !== Math.min(top.cachedCount, 10)
 	) {
 		throw new Error(`Unexpected ${league} feed or season`);
 	}
@@ -43,7 +45,8 @@ async function checkLeague(league) {
 		body: JSON.stringify({ gameIds: [...gameIds, "0000000000"] }),
 	});
 	if (
-		ratings.season !== top.season || ratings.missing.length !== 1 || ratings.missing[0] !== "0000000000" ||
+		ratings.ratingVersion !== EXCITEMENT_VERSION || ratings.season !== top.season ||
+		ratings.missing.length !== 1 || ratings.missing[0] !== "0000000000" ||
 		top.items.some((item) => ratings.scores[item.gameId] !== item.excitement)
 	) {
 		throw new Error(`Inconsistent ${league} ratings`);

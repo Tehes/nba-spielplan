@@ -86,6 +86,16 @@ its active season, scores and Top 10. A backfill request queues up to eight
 missing games. Ratings expire after 365 days. The next backfill removes expired
 rows. Preserve the Worker name, class and object names across deployments.
 
+The Worker and both pages import `EXCITEMENT_VERSION` from
+[`js/excitement.js`](../js/excitement.js). Increment it when changing the
+scoring formula or league profiles. The three rating endpoints return
+`ratingVersion`. Existing SQLite rows and unversioned responses count as
+version 1. The browser ignores scores from a different version.
+
+After a version change the Worker excludes old scores from lookups and the
+Top 10. Normal backfill requests replace them in batches using any unexpired
+play-by-play. The Top 10 can be incomplete until those batches finish.
+
 The Worker checks the active season whenever it fetches a schedule for
 `/schedule` or `/backfill-excitement`. Other requests reuse the stored season
 across restarts and fetch a schedule only if the season is missing. A new

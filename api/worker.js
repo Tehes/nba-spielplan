@@ -1,5 +1,5 @@
 import { DurableObject, env } from "cloudflare:workers";
-import { computeGameExcitement } from "../js/excitement.js";
+import { computeGameExcitement, EXCITEMENT_VERSION } from "../js/excitement.js";
 import teamsJson from "../data/teams.json";
 
 // === Constants ===
@@ -451,8 +451,14 @@ export class LeagueState extends DurableObject {
 		this.sql = ctx.storage.sql;
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS games (
 			season TEXT, gameId TEXT, excitement INTEGER, gameDate TEXT, expires INTEGER, record TEXT,
+			ratingVersion INTEGER NOT NULL DEFAULT 1,
 			PRIMARY KEY (season, gameId)
 		)`);
+		// All ratings predating version tracking were calculated with version 1.
+		const columns = this.sql.exec("PRAGMA table_info(games)").toArray();
+		if (!columns.some((column) => column.name === "ratingVersion")) {
+			this.sql.exec("ALTER TABLE games ADD COLUMN ratingVersion INTEGER NOT NULL DEFAULT 1");
+		}
 		this.sql.exec("CREATE INDEX IF NOT EXISTS expiry ON games(expires)");
 		this.sql.exec(`CREATE TABLE IF NOT EXISTS gameFeeds (
 			gameId TEXT, kind TEXT, body TEXT, headers TEXT, expires INTEGER,
@@ -763,24 +769,28 @@ export class LeagueState extends DurableObject {
 
 	async topExcitement(limit) {
 		const season = await this.getSeason();
-		const meta = this.ctx.storage.kv.get(`meta:${season}`);
+		const stored = this.ctx.storage.kv.get(`meta:${season}`);
+		const meta = (stored?.ratingVersion ?? 1) === EXCITEMENT_VERSION ? stored : null;
 		const now = Date.now();
 		const eligibleCount = meta?.eligibleCount ?? 0;
 		const { cachedCount } = this.sql.exec(
-			"SELECT COUNT(*) AS cachedCount FROM games WHERE season = ? AND expires > ?",
+			"SELECT COUNT(*) AS cachedCount FROM games WHERE season = ? AND ratingVersion = ? AND expires > ?",
 			season,
+			EXCITEMENT_VERSION,
 			now,
 		).one();
 		const rows = this.sql.exec(
-			`SELECT record FROM games WHERE season = ? AND expires > ?
+			`SELECT record FROM games WHERE season = ? AND ratingVersion = ? AND expires > ?
 			ORDER BY excitement DESC, gameDate DESC, gameId LIMIT ?`,
 			season,
+			EXCITEMENT_VERSION,
 			now,
 			limit,
 		);
 		return {
 			league: this.league.id,
 			season,
+			ratingVersion: EXCITEMENT_VERSION,
 			updatedAt: meta?.updatedAt ?? null,
 			complete: eligibleCount > 0 && cachedCount >= eligibleCount,
 			cachedCount,
@@ -794,9 +804,10 @@ export class LeagueState extends DurableObject {
 		const scores = {};
 		const missing = [];
 		const rows = this.sql.exec(
-			`SELECT gameId, excitement FROM games WHERE season = ? AND expires > ?
+			`SELECT gameId, excitement FROM games WHERE season = ? AND ratingVersion = ? AND expires > ?
 			AND gameId IN (SELECT value FROM json_each(?))`,
 			season,
+			EXCITEMENT_VERSION,
 			Date.now(),
 			JSON.stringify(gameIds),
 		);
@@ -808,7 +819,7 @@ export class LeagueState extends DurableObject {
 				missing.push(gameId);
 			}
 		}
-		return { league: this.league.id, season, scores, missing };
+		return { league: this.league.id, season, ratingVersion: EXCITEMENT_VERSION, scores, missing };
 	}
 
 	async backfillExcitement() {
@@ -818,7 +829,11 @@ export class LeagueState extends DurableObject {
 		const schedule = JSON.parse(new TextDecoder().decode(body));
 		const eligible = season === getScheduleSeason(schedule) ? getTopExcitementEligibleGames(schedule, league) : [];
 		this.sql.exec("DELETE FROM games WHERE expires <= ?", Date.now());
-		const rows = this.sql.exec("SELECT gameId FROM games WHERE season = ?", season);
+		const rows = this.sql.exec(
+			"SELECT gameId FROM games WHERE season = ? AND ratingVersion = ?",
+			season,
+			EXCITEMENT_VERSION,
+		);
 		const cached = new Set(rows.toArray().map((row) => row.gameId));
 		const batch = selectTopExcitementBatch(eligible, cached);
 		const complete = !batch.length;
@@ -830,6 +845,7 @@ export class LeagueState extends DurableObject {
 		return {
 			league: league.id,
 			season,
+			ratingVersion: EXCITEMENT_VERSION,
 			complete,
 			processingQueued,
 			cachedCount: cached.size,
@@ -850,19 +866,25 @@ export class LeagueState extends DurableObject {
 					const excitement = computeGameExcitement(JSON.parse(feed.body), league.id);
 					const record = buildTopExcitementGameRecord(game, league, season, excitement);
 					this.sql.exec(
-						"INSERT OR REPLACE INTO games (season, gameId, excitement, gameDate, expires, record) VALUES (?, ?, ?, ?, ?, ?)",
+						`INSERT OR REPLACE INTO games (season, gameId, excitement, gameDate, expires, record, ratingVersion)
+						VALUES (?, ?, ?, ?, ?, ?, ?)`,
 						season,
 						game.gameId,
 						excitement,
 						game.gameDateTimeUTC,
 						Date.now() + TOP_EXCITEMENT_TTL_MS,
 						JSON.stringify(record),
+						EXCITEMENT_VERSION,
 					);
 				} catch (error) {
 					console.warn("[excitement backfill] game skipped", league.id, game.gameId, error);
 				}
 			}
-			this.ctx.storage.kv.put(`meta:${season}`, { eligibleCount, updatedAt: new Date().toISOString() });
+			this.ctx.storage.kv.put(`meta:${season}`, {
+				ratingVersion: EXCITEMENT_VERSION,
+				eligibleCount,
+				updatedAt: new Date().toISOString(),
+			});
 		} finally {
 			this.processing = false;
 		}

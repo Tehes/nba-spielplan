@@ -1,3 +1,6 @@
+// Increment when the scoring formula or league profiles change.
+export const EXCITEMENT_VERSION = 1;
+
 export const EXCITEMENT_RATING_PROFILES = {
 	nba: {
 		closeMargin: 5,
