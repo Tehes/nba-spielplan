@@ -4,6 +4,7 @@ Imports
 import {
 	BUCKETS_URL,
 	canRefresh,
+	createRatingCache,
 	createScoreboardPoller,
 	fetchApi,
 	fetchRatings,
@@ -12,7 +13,7 @@ import {
 	getFinalRating,
 	getGameState,
 	getLiveLabel,
-	getScheduleGames,
+	getScheduleData,
 	getScheduleUrl,
 	LEAGUE_STORAGE_KEY,
 	LEAGUES,
@@ -56,7 +57,7 @@ let currentBroadcastRegion = getModeBroadcastRegion(currentMode);
 let liveById = new Map();
 const scoreboard = createScoreboardPoller(updateLive, markRequestFailed);
 let scheduleFromCache = true;
-const excitementCache = new Map();
+let ratingCache;
 const pendingRatings = new Map();
 const topExcitementByLeague = new Map();
 
@@ -578,10 +579,6 @@ function resetStandingsRows() {
 	divisionStandingsEl.replaceChildren();
 }
 
-function getScheduleSeason(scheduleJson) {
-	return scheduleJson?.leagueSchedule?.seasonYear || scheduleJson?.meta?.seasonYear || null;
-}
-
 function isCurrentSeasonResponse(json) {
 	return typeof json?.season === "string" && (!activeSeason || json.season === activeSeason);
 }
@@ -596,7 +593,6 @@ function resetSeasonDependentData() {
 	westData = [];
 	overallData = [];
 	divisionsData = {};
-	excitementCache.clear();
 	pendingRatings.clear();
 	topExcitementByLeague.delete(currentLeague);
 	resetStandingsRows();
@@ -613,7 +609,7 @@ function resetLeagueData() {
 	scoreboard.stop();
 	scheduleFromCache = true;
 	liveById = new Map();
-	excitementCache.clear();
+	ratingCache = null;
 	pendingRatings.clear();
 	topExcitementByLeague.clear();
 	scheduleGames = [];
@@ -1235,12 +1231,12 @@ function renderTodaysGames() {
 				date.classList.remove("live");
 				date.textContent = t("final");
 				if (checkboxShowRating.checked) {
-					const cacheKey = getExcitementCacheKey(ratingLeague, g.gameId);
-					const cachedScore = excitementCache.get(cacheKey);
+					const cachedScore = ratingCache.get(g.gameId);
 					if (cachedScore !== undefined) {
 						date.textContent = formatExcitementRating(cachedScore);
 					} else if (canRefresh() && !scheduleFromCache) {
 						// A schedule refresh can replace the card while its rating is still loading.
+						const cacheKey = getExcitementCacheKey(ratingLeague, g.gameId);
 						let request = pendingRatings.get(cacheKey);
 						if (!request) {
 							request = { gameId: g.gameId, cacheKey };
@@ -1291,7 +1287,7 @@ function renderTodaysGames() {
 		renderEmptyTodayState();
 	}
 
-	hydrateExcitementRatings(pendingExcitementRatings, ratingLeague).catch((error) => {
+	hydrateExcitementRatings(pendingExcitementRatings, ratingCache).catch((error) => {
 		console.warn("Excitement ratings could not be hydrated:", error);
 	});
 
@@ -1314,30 +1310,30 @@ function formatExcitementRating(score) {
 	return `${(score / 10).toFixed(1)}/10`;
 }
 
-async function hydrateExcitementRatings(ratings, leagueId) {
+async function hydrateExcitementRatings(ratings, cache) {
 	if (!ratings.length) {
 		return;
 	}
-	let scores = new Map();
+	const { leagueId } = cache;
 	try {
-		scores = await fetchRatings(leagueId, ratings.map(({ gameId }) => gameId));
+		await fetchRatings(cache, ratings.map(({ gameId }) => gameId));
 	} catch (error) {
 		console.warn("Cached excitement fetch failed; using play-by-play fallback:", error);
 	}
 
 	await Promise.all(ratings.map(async (request) => {
 		const { gameId, cacheKey } = request;
-		let score = scores.get(gameId);
+		let score = cache.get(gameId);
 		try {
 			for (let attempt = 0; attempt < 2 && !Number.isFinite(score); attempt++) {
-				if (!canRefresh() || scheduleFromCache || !request.element.isConnected || currentLeague !== leagueId) {
+				if (!canRefresh() || scheduleFromCache || !request.element.isConnected || cache !== ratingCache) {
 					break;
 				}
 				const plays = await fetchApi(getApiUrl(`/playbyplay/${gameId}`, leagueId));
 				if (plays.game?.gameId !== gameId) {
 					throw new Error("Unexpected game in play-by-play response");
 				}
-				score = getFinalRating(plays, leagueId);
+				score = getFinalRating(plays, cache);
 				if (score === null && attempt === 0) {
 					request.waiting = true;
 					request.element.textContent = t("final");
@@ -1352,9 +1348,6 @@ async function hydrateExcitementRatings(ratings, leagueId) {
 			return;
 		}
 		pendingRatings.delete(cacheKey);
-		if (Number.isFinite(score)) {
-			excitementCache.set(cacheKey, score);
-		}
 		if (request.element.isConnected && currentLeague === leagueId) {
 			request.element.textContent = Number.isFinite(score) ? formatExcitementRating(score) : t("final");
 		}
@@ -1716,6 +1709,9 @@ async function loadTopExcitementGames(leagueId = currentLeague) {
 
 	try {
 		const data = await fetchApi(getApiUrl("/top-excitement", leagueId, { limit: 10 }));
+		if (!ratingCache?.matches(data)) {
+			return;
+		}
 		const items = Array.isArray(data?.items) ? data.items : [];
 
 		if (!items.length) {
@@ -1725,6 +1721,7 @@ async function loadTopExcitementGames(leagueId = currentLeague) {
 			return;
 		}
 
+		ratingCache.save(items.map((item) => [item.gameId, item.excitement]));
 		topExcitementByLeague.set(leagueId, { items });
 
 		if (currentLeague === leagueId) {
@@ -1921,39 +1918,31 @@ DATA HANDLERS
 ---------------------------------------------------------------------------------------------------*/
 
 function handleScheduleData(json, fromCache = true) {
-	const scheduleSeason = getScheduleSeason(json);
-	const items = getScheduleGames(json);
-	const hasDatedGame = items.some((item) =>
-		typeof item?.gameId === "string" && item.gameId.length > 0 && Number.isFinite(Date.parse(item.gameDateTimeUTC))
-	);
-
-	if (scheduleSeason && hasDatedGame) {
-		const seasonChanged = activeSeason && activeSeason !== scheduleSeason;
-		if (seasonChanged) {
-			console.log("Active season changed", activeSeason, scheduleSeason);
-			resetSeasonDependentData();
-		}
-
-		activeSeason = scheduleSeason;
-		scheduleGames = items;
-		scheduleFromCache = fromCache || !navigator.onLine;
-
-		games = {
-			today: [],
-			finished: [],
-			scheduled: [],
-		};
-
-		prepareGameData();
-		updateBroadcasterPicker();
-		setProgressBar();
-		renderTodaysGames();
-		renderMoreGames();
-		loadTopExcitementGames();
-		updateBrackets();
-	} else {
-		throw new Error("Schedule data not available");
+	const { season, games: items } = getScheduleData(json);
+	if (activeSeason && activeSeason !== season) {
+		console.log("Active season changed", activeSeason, season);
+		resetSeasonDependentData();
 	}
+	if (season !== ratingCache?.season) {
+		ratingCache = createRatingCache(currentLeague, season);
+	}
+	activeSeason = season;
+	scheduleGames = items;
+	scheduleFromCache = fromCache || !navigator.onLine;
+
+	games = {
+		today: [],
+		finished: [],
+		scheduled: [],
+	};
+
+	prepareGameData();
+	updateBroadcasterPicker();
+	setProgressBar();
+	renderTodaysGames();
+	renderMoreGames();
+	loadTopExcitementGames();
+	updateBrackets();
 }
 
 function handleStandingsData(json) {

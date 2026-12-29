@@ -101,9 +101,11 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
 - **Excitement meter (german: Spannungsmeter)**
   - Calculates an excitement score (0–100) for finished games from play-by-play closeness, lead
     changes, comebacks, crunch-time moments, offense, and OT bonuses.
-  - Shows a labeled 1–10 rating between the hero card and game details once a game is final.
-  - Both pages check the backend for a rating first. If one is missing, they calculate it
-    locally only once the play-by-play feed confirms the end of the game.
+  - Shows a labeled 0–10 rating between the hero card and game details once a game is final.
+  - Both pages share final ratings in `localStorage` so they appear immediately, even offline.
+    Each league keeps its ratings until the schedule confirms a new season or the rating version changes.
+  - For missing ratings, the app checks the backend first. It can also calculate a rating locally
+    once the play-by-play feed confirms the end of the game.
   - Shows a Top 10 list of the most exciting games once regular-season progress reaches 100%,
     using cached backend ratings.
 
@@ -194,8 +196,8 @@ has elapsed. When no game is scheduled within three days, a visit can trigger a 
 30 minutes to catch newly announced playoff dates.
 
 After the initial page load, the client starts a non-blocking `/backfill-excitement` request
-and sends batches of finished game IDs to `/fetch-excitement`. Only `missing` IDs fall back to client-side
-play-by-play calculation. Once regular-season progress reaches 100%, the client reads
+and sends only finished game IDs without a local rating to `/fetch-excitement`. If a rating is
+unavailable, the app calculates it from the final play-by-play. Once regular-season progress reaches 100%, the client reads
 `/top-excitement` and renders the cached Top 10 list when items are available. The client keeps NBA
 and WNBA cache keys separate for schedule, standings, brackets, and excitement
 ratings. NBA and WNBA playoff brackets remain hidden until the official feed contains series for

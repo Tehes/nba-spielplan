@@ -1,5 +1,6 @@
 import {
 	canRefresh,
+	createRatingCache,
 	createScoreboardPoller,
 	fetchApi,
 	fetchRatings,
@@ -9,7 +10,7 @@ import {
 	getFinalRating,
 	getGameState,
 	getLiveLabel,
-	getScheduleGames,
+	getScheduleData,
 	getScheduleUrl,
 	isFinalPlayByPlay,
 	LEAGUES,
@@ -51,6 +52,7 @@ let refreshPending = false;
 let refreshTimer = null;
 let scheduleRefreshAt = 0;
 let scheduleTag = null;
+let ratingCache;
 let rating;
 let ratingRequested = false;
 let statsLoaded = false;
@@ -134,7 +136,7 @@ function isInOddsWindow() {
 }
 
 function applyScheduleData(data) {
-	const games = getScheduleGames(data);
+	const { season, games } = getScheduleData(data);
 	const selectedGame = games.find((item) => item.gameId === gameId) || null;
 	if (selectedGame) {
 		const { awayTeam, homeTeam } = selectedGame;
@@ -146,6 +148,11 @@ function applyScheduleData(data) {
 		) {
 			matchupColors = getMatchupColors(awayTeam.teamTricode, homeTeam.teamTricode, leagueId);
 		}
+	}
+	if (season !== ratingCache?.season) {
+		ratingCache = createRatingCache(leagueId, season);
+		rating = ratingCache.get(gameId);
+		ratingRequested = rating !== undefined;
 	}
 	scheduleGames = games;
 	game = selectedGame;
@@ -321,14 +328,14 @@ async function loadGameStats(retry = false) {
 
 async function loadRating() {
 	ratingRequested = true;
+	const cache = ratingCache;
 	try {
-		const scores = await fetchRatings(leagueId, [gameId]);
-		rating = scores.get(gameId) ?? null;
+		await fetchRatings(cache, [gameId]);
 	} catch (error) {
 		console.warn("Game rating unavailable; using play-by-play:", error);
-		rating = null;
 	}
-	if (game) {
+	if (game && cache === ratingCache) {
+		rating = cache.get(gameId) ?? null;
 		renderRating();
 	}
 }
@@ -594,7 +601,7 @@ function renderOdds() {
 function renderRating() {
 	const final = getCurrentGameState().isFinal;
 	if (final && rating === null) {
-		rating = getFinalRating(playByPlay, leagueId);
+		rating = getFinalRating(playByPlay, ratingCache);
 	}
 	const visible = final && Number.isFinite(rating);
 	excitementEl.classList.toggle("hidden", !visible);

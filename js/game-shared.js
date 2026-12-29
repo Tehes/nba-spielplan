@@ -1,4 +1,4 @@
-import { computeGameExcitement } from "./excitement.js";
+import { computeGameExcitement, EXCITEMENT_VERSION } from "./excitement.js";
 
 export const API_BASE_URL = "https://nba-spielplan.tehes.workers.dev";
 export const MODE_STORAGE_KEY = "nba-spielplan_mode";
@@ -281,12 +281,20 @@ export function getScheduleUrl(leagueId, region) {
 	return getApiUrl("/schedule", leagueId, { region, scheduleVersion: SCHEDULE_CACHE_VERSION });
 }
 
-export function getScheduleGames(data) {
+export function getScheduleData(data) {
 	const dates = data?.leagueSchedule?.gameDates;
 	if (!Array.isArray(dates)) {
 		throw new Error("Invalid schedule response");
 	}
-	return dates.flatMap((date) => date.games ?? []);
+	const games = dates.flatMap((date) => date.games ?? []);
+	const season = data.leagueSchedule.seasonYear || data.meta?.seasonYear;
+	const hasDatedGame = games.some((item) =>
+		typeof item?.gameId === "string" && item.gameId.length > 0 && Number.isFinite(Date.parse(item.gameDateTimeUTC))
+	);
+	if (!/^\d{4}/.test(season) || !hasDatedGame) {
+		throw new Error("Schedule data not available");
+	}
+	return { season: String(season), games };
 }
 
 export async function fetchApi(url, options = {}) {
@@ -297,20 +305,84 @@ export async function fetchApi(url, options = {}) {
 	return response.json();
 }
 
-export async function fetchRatings(leagueId, gameIds) {
-	const data = await fetchApi(getApiUrl("/fetch-excitement", leagueId), {
+function isRating(score) {
+	return Number.isInteger(score) && score >= 0 && score <= 100;
+}
+
+export function createRatingCache(leagueId, season) {
+	const key = `nba-spielplan_ratings_${leagueId}`;
+	const version = EXCITEMENT_VERSION;
+
+	function write(scores) {
+		try {
+			localStorage.setItem(key, JSON.stringify({ version, season, scores }));
+		} catch (error) {
+			console.warn("Game ratings could not be saved:", error);
+		}
+	}
+
+	function read() {
+		try {
+			const stored = JSON.parse(localStorage.getItem(key));
+			if (stored?.version === version && stored.season === season) {
+				return stored.scores && typeof stored.scores === "object" && !Array.isArray(stored.scores)
+					? stored.scores
+					: {};
+			}
+			// An older tab or a different region's offline schedule must not roll back the cache.
+			if (stored?.version > version || stored?.season > season) {
+				return null;
+			}
+			if (stored) {
+				write({});
+			}
+		} catch (error) {
+			console.warn("Game ratings could not be loaded:", error);
+		}
+		return {};
+	}
+
+	const scores = read() ?? {};
+	return {
+		leagueId,
+		season,
+		matches(data) {
+			// The original Worker returns unversioned scores computed with version 1.
+			return data.league === leagueId && data.season === season && (data.ratingVersion ?? 1) === version;
+		},
+		get(gameId) {
+			const score = scores[gameId];
+			return isRating(score) ? score : undefined;
+		},
+		save(entries) {
+			const changes = {};
+			for (const [gameId, score] of entries) {
+				if (isRating(score) && scores[gameId] !== score) {
+					changes[gameId] = score;
+				}
+			}
+			if (!Object.keys(changes).length) {
+				return;
+			}
+			// Merge ratings saved by the other page since this schedule was opened.
+			const stored = read();
+			Object.assign(scores, stored, changes);
+			if (stored) {
+				write(scores);
+			}
+		},
+	};
+}
+
+export async function fetchRatings(cache, gameIds) {
+	const data = await fetchApi(getApiUrl("/fetch-excitement", cache.leagueId), {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
 		body: JSON.stringify({ gameIds }),
 	});
-	const scores = new Map();
-	for (const id of gameIds) {
-		const score = data.scores?.[id];
-		if (score !== undefined && score !== null && Number.isFinite(Number(score))) {
-			scores.set(id, Number(score));
-		}
+	if (cache.matches(data)) {
+		cache.save(gameIds.map((id) => [id, data.scores?.[id]]));
 	}
-	return scores;
 }
 
 export function isFinalPlayByPlay(data) {
@@ -318,8 +390,13 @@ export function isFinalPlayByPlay(data) {
 	return last?.actionType === "game" && last.subType === "end";
 }
 
-export function getFinalRating(data, leagueId) {
-	return isFinalPlayByPlay(data) ? computeGameExcitement(data, leagueId) : null;
+export function getFinalRating(data, cache) {
+	if (!isFinalPlayByPlay(data)) {
+		return null;
+	}
+	const score = computeGameExcitement(data, cache.leagueId);
+	cache.save([[data.game.gameId, score]]);
+	return score;
 }
 
 export function getGameState(game, { live, boxscore, now = Date.now(), fromCache = false } = {}) {
