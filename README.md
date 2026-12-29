@@ -105,8 +105,8 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Shows a labeled 0–10 rating between the hero card and game details once a game is final.
   - Both pages share final ratings in `localStorage` so they appear immediately, even offline.
     Each league keeps its ratings until the schedule confirms a new season or the rating version changes.
-  - For missing ratings, the app checks the backend first. It can also calculate a rating locally
-    once the play-by-play feed confirms the end of the game.
+  - The backend calculates all ratings once the last play confirms the end of the game.
+    The schedule can show ratings without downloading the play-by-play feed.
   - Shows a Top 10 list of the most exciting games once regular-season progress reaches 100%,
     using cached backend ratings.
 
@@ -178,7 +178,7 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 | `/scoreboard`          | Live in-day scoreboard feed     | Schedule and game detail pages share a 10-second cache per league.                       |
 | `/odds`                | Estimated win probabilities     | NBA only. All games share one normalized FanDuel feed for 15 minutes.                     |
 | `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                      |
-| `/fetch-excitement`    | Specific cached ratings         | POST reads requested ratings from SQLite and returns `scores` plus `missing`.             |
+| `/fetch-excitement`    | Game ratings                    | POST returns stored scores and computes missing ratings from final play-by-play.         |
 | `/playoffbracket`      | Official playoff bracket JSON   | NBA/WNBA; returns `available: false` until the active season's feed exists.              |
 | `/istbracket`          | NBA Cup (IST) bracket JSON      | NBA-only; returns `available: false` until the active season's feed exists.              |
 | `/boxscore/:id`        | Per-game boxscore               | Live box scores are cached for 10 seconds and final box scores for 24 hours.              |
@@ -197,9 +197,10 @@ has elapsed. When no game is scheduled within three days, a visit can trigger a 
 
 When a visitor's request uses the feed container, the Worker can fill in up to 15 missing
 ratings in the background. It reuses cached play-by-play and never starts the container for
-this work. The client sends only finished game IDs without a local rating to
-`/fetch-excitement`. If a rating is unavailable, the app calculates it from the final
-play-by-play. Once regular-season progress reaches 100%, the client reads
+this work. Both pages send only finished game IDs without a local rating to
+`/fetch-excitement`. The Worker checks stored ratings and cached plays first. For a confirmed
+final with neither available, it can fetch the plays on demand. The Worker saves the new
+rating for everyone. Once regular-season progress reaches 100%, the client reads
 `/top-excitement` and renders the cached Top 10 list when items are available. The client keeps NBA
 and WNBA cache keys separate for schedule, standings, brackets, and excitement
 ratings. NBA and WNBA playoff brackets remain hidden until the official feed contains series for

@@ -1,4 +1,4 @@
-import { computeGameExcitement, EXCITEMENT_VERSION } from "./excitement.js";
+import { EXCITEMENT_VERSION } from "./excitement.js";
 
 export const API_BASE_URL = "https://nba-spielplan.tehes.workers.dev";
 export const MODE_STORAGE_KEY = "nba-spielplan_mode";
@@ -382,21 +382,14 @@ export async function fetchRatings(cache, gameIds) {
 	});
 	if (cache.matches(data)) {
 		cache.save(gameIds.map((id) => [id, data.scores?.[id]]));
+		return data.missing;
 	}
+	return [];
 }
 
 export function isFinalPlayByPlay(data) {
 	const last = data?.game?.actions?.at(-1);
 	return last?.actionType === "game" && last.subType === "end";
-}
-
-export function getFinalRating(data, cache) {
-	if (!isFinalPlayByPlay(data)) {
-		return null;
-	}
-	const score = computeGameExcitement(data, cache.leagueId);
-	cache.save([[data.game.gameId, score]]);
-	return score;
 }
 
 export function getGameState(game, { live, boxscore, now = Date.now(), fromCache = false } = {}) {

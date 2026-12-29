@@ -7,7 +7,6 @@ import {
 	getApiUrl,
 	getBroadcastLabels,
 	getExcitementVerdictKey,
-	getFinalRating,
 	getGameState,
 	getLiveLabel,
 	getScheduleData,
@@ -53,7 +52,6 @@ let refreshTimer = null;
 let scheduleRefreshAt = 0;
 let scheduleTag = null;
 let ratingCache;
-let rating;
 let ratingRequested = false;
 let statsLoaded = false;
 let statsLoading = false;
@@ -151,8 +149,7 @@ function applyScheduleData(data) {
 	}
 	if (season !== ratingCache?.season) {
 		ratingCache = createRatingCache(leagueId, season);
-		rating = ratingCache.get(gameId);
-		ratingRequested = rating !== undefined;
+		ratingRequested = ratingCache.get(gameId) !== undefined;
 	}
 	scheduleGames = games;
 	game = selectedGame;
@@ -330,12 +327,25 @@ async function loadRating() {
 	ratingRequested = true;
 	const cache = ratingCache;
 	try {
-		await fetchRatings(cache, [gameId]);
+		const missing = await fetchRatings(cache, [gameId]);
+		if (missing.includes(gameId)) {
+			await new Promise((resolve) => setTimeout(resolve, LIVE_REFRESH_INTERVAL_MS));
+			if (cache !== ratingCache) {
+				return;
+			}
+			if (!game || !canRefresh() || scheduleFromCache) {
+				ratingRequested = false;
+				return;
+			}
+			await fetchRatings(cache, [gameId]);
+		}
 	} catch (error) {
-		console.warn("Game rating unavailable; using play-by-play:", error);
+		console.warn("Game rating unavailable:", error);
+		if (cache === ratingCache) {
+			ratingRequested = false;
+		}
 	}
 	if (game && cache === ratingCache) {
-		rating = cache.get(gameId) ?? null;
 		renderRating();
 	}
 }
@@ -599,11 +609,8 @@ function renderOdds() {
 }
 
 function renderRating() {
-	const final = getCurrentGameState().isFinal;
-	if (final && rating === null) {
-		rating = getFinalRating(playByPlay, ratingCache);
-	}
-	const visible = final && Number.isFinite(rating);
+	const rating = ratingCache.get(gameId);
+	const visible = getCurrentGameState().isFinal && Number.isFinite(rating);
 	excitementEl.classList.toggle("hidden", !visible);
 	if (visible) {
 		excitementValue.style.width = `${rating}%`;

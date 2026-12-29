@@ -10,7 +10,6 @@ import {
 	fetchRatings,
 	getApiUrl,
 	getBroadcastLabels,
-	getFinalRating,
 	getGameState,
 	getLiveLabel,
 	getScheduleData,
@@ -1304,48 +1303,53 @@ function formatExcitementRating(score) {
 	return `${(score / 10).toFixed(1)}/10`;
 }
 
-async function hydrateExcitementRatings(ratings, cache) {
+async function hydrateExcitementRatings(ratings, cache, retry = false) {
 	if (!ratings.length) {
 		return;
 	}
-	const { leagueId } = cache;
+	let missing = [];
 	try {
-		await fetchRatings(cache, ratings.map(({ gameId }) => gameId));
+		missing = await fetchRatings(cache, ratings.map(({ gameId }) => gameId));
 	} catch (error) {
-		console.warn("Cached excitement fetch failed; using play-by-play fallback:", error);
+		console.warn("Game ratings unavailable:", error);
+		markRequestFailed();
 	}
 
-	await Promise.all(ratings.map(async (request) => {
-		const { gameId, cacheKey } = request;
-		let score = cache.get(gameId);
-		try {
-			for (let attempt = 0; attempt < 2 && !Number.isFinite(score); attempt++) {
-				if (!canRefresh() || scheduleFromCache || !request.element.isConnected || cache !== ratingCache) {
-					break;
-				}
-				const plays = await fetchApi(getApiUrl(`/playbyplay/${gameId}`, leagueId));
-				if (plays.game?.gameId !== gameId) {
-					throw new Error("Unexpected game in play-by-play response");
-				}
-				score = getFinalRating(plays, cache);
-				if (score === null && attempt === 0) {
-					request.waiting = true;
-					request.element.textContent = t("final");
-					await new Promise((resolve) => setTimeout(resolve, LIVE_REFRESH_INTERVAL_MS));
-				}
-			}
-		} catch (error) {
-			console.warn("Play-by-play rating unavailable:", error);
-			markRequestFailed();
-		}
+	const waiting = [];
+	for (const request of ratings) {
+		const { gameId, cacheKey, element } = request;
 		if (pendingRatings.get(cacheKey) !== request) {
-			return;
+			continue;
+		}
+		if (element.isConnected && cache === ratingCache) {
+			const score = cache.get(gameId);
+			element.textContent = score === undefined ? t("final") : formatExcitementRating(score);
+			if (!retry && score === undefined && missing.includes(gameId)) {
+				request.waiting = true;
+				waiting.push(request);
+				continue;
+			}
 		}
 		pendingRatings.delete(cacheKey);
-		if (request.element.isConnected && currentLeague === leagueId) {
-			request.element.textContent = Number.isFinite(score) ? formatExcitementRating(score) : t("final");
+	}
+	if (!waiting.length) {
+		return;
+	}
+	await new Promise((resolve) => setTimeout(resolve, LIVE_REFRESH_INTERVAL_MS));
+	const remaining = waiting.filter((request) => {
+		if (pendingRatings.get(request.cacheKey) !== request) {
+			return false;
 		}
-	}));
+		if (
+			canRefresh() && !scheduleFromCache && cache === ratingCache && request.element.isConnected &&
+			cache.get(request.gameId) === undefined
+		) {
+			return true;
+		}
+		pendingRatings.delete(request.cacheKey);
+		return false;
+	});
+	await hydrateExcitementRatings(remaining, cache, true);
 }
 
 /* --------------------------------------------------------------------------------------------------
