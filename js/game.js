@@ -42,10 +42,12 @@ let gameId = "";
 let leagueId = "nba";
 let mode = "de";
 let scheduleGames = [];
+let activeSeason = "";
 let game = null;
 let liveGame = null;
 let matchupColors = null;
 let boxscore = null;
+let rosters = null;
 let playByPlay = null;
 let playByPlayFresh = false;
 let renderer = null;
@@ -87,6 +89,7 @@ const manifestLink = document.querySelector("#app-manifest");
 const appleAppTitle = document.querySelector("meta[data-i18n-content=appName]");
 const madeShotsCheckbox = document.querySelector("#playbyplay-panel input");
 const tabs = document.querySelectorAll("#game-details .tab");
+const boxscoreTab = document.querySelector("[data-target=boxscore-panel]");
 const periodsHeading = document.querySelector("#periods-heading");
 const periodsEl = document.querySelector("#periods");
 const statsHeading = document.querySelector("#team-stats-heading");
@@ -148,7 +151,14 @@ function applyScheduleData(data) {
 			matchupColors = getMatchupColors(awayTeam.teamTricode, homeTeam.teamTricode, leagueId);
 		}
 	}
-	if (season !== ratingCache?.season) {
+	if (
+		season !== activeSeason || selectedGame?.awayTeam.teamId !== game?.awayTeam.teamId ||
+		selectedGame?.homeTeam.teamId !== game?.homeTeam.teamId
+	) {
+		rosters = null;
+	}
+	if (season !== activeSeason) {
+		activeSeason = season;
 		ratingCache = createRatingCache(leagueId, season);
 		ratingRequested = ratingCache.get(gameId) !== undefined;
 	}
@@ -188,6 +198,51 @@ async function loadSchedule() {
 		if (result.stale) {
 			warningEl.classList.remove("hidden");
 		}
+	}
+}
+
+async function fetchPlayerRows(url, name) {
+	try {
+		const data = await fetchApi(url, { cache: "default" });
+		const { headers, rowSet } = data.resultSets.find((set) => set.name === name) ?? {};
+		if (!headers?.includes("PLAYER_ID") || !Array.isArray(rowSet)) {
+			throw new Error(`Invalid ${name} response`);
+		}
+		return rowSet.map((row) => Object.fromEntries(headers.map((field, index) => [field, row[index]])));
+	} catch (error) {
+		console.warn(`Could not load ${name}:`, error);
+		return null;
+	}
+}
+
+async function loadTeamRoster(team, season, seasonType) {
+	const { teamId } = team;
+	if (!/^\d{10}$/.test(teamId)) {
+		return { team, players: [] };
+	}
+	const [roster, stats] = await Promise.all([
+		fetchPlayerRows(getApiUrl(`/roster/${teamId}`, leagueId, { season }), "CommonTeamRoster"),
+		fetchPlayerRows(getApiUrl(`/players/${teamId}`, leagueId, { season, seasonType }), "PlayersSeasonTotals"),
+	]);
+	const byId = new Map(stats?.map((row) => [String(row.PLAYER_ID), row]));
+	const players = (roster ?? []).map((player) => ({ ...player, stats: byId.get(String(player.PLAYER_ID)) }))
+		.sort((a, b) => (b.stats?.PTS ?? -1) - (a.stats?.PTS ?? -1));
+	return { team, players, failed: !roster || !stats };
+}
+
+async function loadRosters() {
+	const seasonType = gameId[2] === "1" ? "Pre Season" : gameId[2] === "4" ? "Playoffs" : "Regular Season";
+	const request = { seasonType, teams: null };
+	rosters = request;
+	request.teams = await Promise.all(
+		[game.awayTeam, game.homeTeam].map((team) => loadTeamRoster(team, activeSeason, seasonType)),
+	);
+	if (rosters !== request || !game || activeTab !== "boxscore") {
+		return;
+	}
+	const { current } = getCurrentGameState();
+	if (current.gameStatus === 1) {
+		renderActiveTab(current);
 	}
 }
 
@@ -535,7 +590,13 @@ function renderActiveTab(currentGame, updatedFeed) {
 		return;
 	}
 	const data = showPlays ? playByPlay : boxscore;
-	const loading = !pregame && !scheduleFromCache && !data && statsStatus[feed] !== "done";
+	const showRosters = pregame && activeTab === "boxscore";
+	if (showRosters && !rosters && !scheduleFromCache && canRefresh()) {
+		loadRosters();
+	}
+	const loading = showRosters
+		? !rosters?.teams && navigator.onLine && (!scheduleFromCache || warningEl.classList.contains("hidden"))
+		: !pregame && !scheduleFromCache && !data && statsStatus[feed] !== "done";
 	detailsEl.classList.toggle("is-loading", loading);
 	if (loading) {
 		return;
@@ -547,12 +608,19 @@ function renderActiveTab(currentGame, updatedFeed) {
 		} else {
 			playsEl.textContent = t(pregame ? "statsAfterTipoff" : "noPlayByPlay");
 		}
+	} else if (showRosters) {
+		if (!rosters?.teams) {
+			teamsEl.textContent = t("noRoster");
+		} else if (rosters.language !== MODES[mode].language) {
+			renderer.renderRosters(rosters.teams, activeSeason, rosters.seasonType);
+			rosters.language = MODES[mode].language;
+		}
 	} else if (activeTab === "boxscore") {
-		teamsEl.classList.toggle("request-warning", pregame);
-		if (!pregame && boxscore) {
+		rosters = null;
+		if (boxscore) {
 			renderer.renderBoxscore({ game: boxscore });
 		} else {
-			teamsEl.textContent = t(pregame ? "statsAfterTipoff" : "noBoxscore");
+			teamsEl.textContent = t("noBoxscore");
 		}
 	} else {
 		[periodsHeading, periodsEl, statsHeading, statsEl].forEach((element) => {
@@ -602,6 +670,8 @@ function renderGame() {
 	detailsEl.dataset.gameId = gameId;
 	detailsEl.dataset.awayTeam = game.awayTeam.teamTricode;
 	detailsEl.dataset.homeTeam = game.homeTeam.teamTricode;
+	boxscoreTab.dataset.i18n = status === 1 ? "rosters" : "boxscore";
+	boxscoreTab.textContent = t(boxscoreTab.dataset.i18n);
 	renderActiveTab(currentGame);
 	renderer.renderPreviousMatchups();
 	renderRating();
@@ -707,6 +777,9 @@ function switchTab() {
 		});
 	}
 	activeTab = target;
+	if (target === "boxscore" && canRefresh() && !scheduleFromCache && rosters?.teams?.some((team) => team.failed)) {
+		rosters = null;
+	}
 	if (game) {
 		const state = getCurrentGameState();
 		if (target === "playbyplay" && state.isFinal && !isFinalPlayByPlay(playByPlay)) {

@@ -250,6 +250,56 @@ export function createGameRenderer(gameOverlayEl, options) {
 		table.appendChild(tbody);
 	}
 
+	function renderRosters(rosters, season, seasonType) {
+		const template = documentEl.getElementById("template-roster");
+		const playerTemplate = documentEl.getElementById("template-roster-player");
+		const decimal = new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+		const phase = seasonType === "Pre Season" ? "Preseason" : seasonType;
+		teamsEl.replaceChildren();
+		rosters.forEach(({ team, players }) => {
+			const section = template.content.firstElementChild.cloneNode(true);
+			section.style.setProperty("--team-color", getTeamColorValue(team.teamTricode));
+			section.querySelector(".team-title").textContent = `${team.teamCity} ${team.teamName}`;
+			teamsEl.appendChild(section);
+
+			const note = section.querySelector("p");
+			if (!players.length) {
+				note.textContent = t("noRoster");
+				section.querySelector(".players-wrapper").remove();
+				return;
+			}
+			const headers = section.querySelectorAll("[data-stat]");
+			const columns = [];
+			if (players.some((player) => player.stats)) {
+				note.textContent = t("rosterStats", { phase, season });
+				headers.forEach((header) => columns.push(header.dataset.stat));
+			} else {
+				note.textContent = t("noPlayerStats");
+				headers.forEach((header) => header.remove());
+			}
+
+			const body = section.querySelector("tbody");
+			for (const player of players) {
+				const row = playerTemplate.content.firstElementChild.cloneNode(true);
+				row.querySelector(".lower").textContent = player.NUM ?? "";
+				row.querySelector(".player-name").textContent = player.PLAYER;
+				row.cells[1].textContent = player.POSITION || "–";
+				for (const column of columns) {
+					const value = player.stats?.[column];
+					const cell = row.insertCell();
+					if (!Number.isFinite(value)) {
+						cell.textContent = "–";
+					} else if (column === "GP") {
+						cell.textContent = value;
+					} else {
+						cell.textContent = decimal.format(column.endsWith("_PCT") ? value * 100 : value);
+					}
+				}
+				body.appendChild(row);
+			}
+		});
+	}
+
 	function renderBoxscoreTeam(team, isLive) {
 		const template = documentEl.querySelector("#template-boxscore");
 		const section = template.content.firstElementChild.cloneNode(true);
@@ -456,5 +506,5 @@ export function createGameRenderer(gameOverlayEl, options) {
 		previousMatchupsSectionEl.classList.remove("hidden");
 	}
 
-	return { renderBoxscore, renderOverview, renderPlayByPlay, renderPreviousMatchups };
+	return { renderBoxscore, renderRosters, renderOverview, renderPlayByPlay, renderPreviousMatchups };
 }

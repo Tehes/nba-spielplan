@@ -86,7 +86,8 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
 
 - **Game details**
   - Open when clicking a game card.
-  - Splits game details into Overview, Boxscore, and Play-by-Play tabs.
+  - Before tip-off, the Rosters tab shows both teams and their per-game stats for the current
+    phase of the season. It becomes the Boxscore tab when the game starts.
   - Shows previous head-to-head matchups between the two teams before the selected game.
   - Shows full period scoring (Q1–Q4, OT1+).
   - Lists starters and bench with complete statlines (MIN, PTS, REB, AST, STL, BLK, TOV, PF, FG, 3P,
@@ -116,7 +117,7 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - The team-colored header shows the matchup, local tip-off, venue, broadcasts, and live or final
     score. Scores are always visible here, independently of the schedule's spoiler preference.
   - Overview, Boxscore, and Play-by-Play use the game rendering module. `#overview`, `#boxscore`,
-    and `#playbyplay` can select a tab directly.
+    and `#playbyplay` can select a tab directly. Before tip-off, `#boxscore` opens Rosters.
   - Both pages check the scoreboard every 10 seconds from tip-off while visible and online.
     Slow box score or play-by-play requests leave the score and clock free to update.
     A confirmed result stops live polling and triggers a refresh of the shared offline schedule.

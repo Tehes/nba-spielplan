@@ -1924,6 +1924,49 @@ GAME PAGE
     margin-top: 40px;
 }
 
+.game-page #game-details .roster p {
+    margin: 0 0 10px;
+    font-size: 0.9rem;
+}
+
+.game-page #game-details .roster .players-table {
+    min-width: 0;
+}
+
+.game-page #game-details .roster :is(th, td):first-child {
+    padding-right: 8px;
+    box-shadow: inset -1px 0 var(--divider-color);
+}
+
+.game-page #game-details .roster :is(th, td):not(:first-child) {
+    padding-inline: 4px;
+    font-variant-numeric: tabular-nums;
+}
+
+.game-page #game-details .roster .player-cell {
+    width: clamp(140px, 24vw, 192px);
+    text-align: left;
+}
+
+.game-page #game-details .roster table:not(:has([data-stat])) td:first-child {
+    width: 80%;
+}
+
+.game-page #game-details .roster table:not(:has([data-stat])) .player-cell {
+    width: auto;
+}
+
+.game-page #game-details .roster .player-cell .lower {
+    flex: 0 0 3ch;
+    font-size: 0.9rem;
+}
+
+.game-page #game-details .roster .player-name {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.2;
+}
+
 .game-page #game-details .players-table td:first-child,
 .game-page #game-details .players-table th:first-child {
     position: sticky;

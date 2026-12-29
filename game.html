@@ -222,6 +222,47 @@
                     alt="Threads Logo"></a><a href="https://github.com/tehes"><img src="svg/github.svg" width="24"
                     height="24" alt="Github Logo"></a></div>
     </footer>
+	<template id="template-roster">
+		<section class="team roster">
+			<h3 class="team-title"></h3>
+			<p class="lower"></p>
+			<div class="players-wrapper">
+				<table class="players-table">
+					<thead>
+						<tr>
+							<th>Name</th>
+							<th>Pos</th>
+							<th data-stat="GP">GP</th>
+							<th data-stat="MIN">MIN</th>
+							<th data-stat="PTS">PTS</th>
+							<th data-stat="REB">REB</th>
+							<th data-stat="AST">AST</th>
+							<th data-stat="STL">STL</th>
+							<th data-stat="BLK">BLK</th>
+							<th data-stat="TOV">TOV</th>
+							<th data-stat="PF">PF</th>
+							<th data-stat="FG_PCT">FG%</th>
+							<th data-stat="FG3_PCT">3P%</th>
+							<th data-stat="FT_PCT">FT%</th>
+							<th data-stat="PLUS_MINUS">+/-</th>
+						</tr>
+					</thead>
+					<tbody></tbody>
+				</table>
+			</div>
+		</section>
+	</template>
+	<template id="template-roster-player">
+		<tr>
+			<td>
+				<div class="player-cell">
+					<span class="lower"></span>
+					<span class="player-name"></span>
+				</div>
+			</td>
+			<td></td>
+		</tr>
+	</template>
 	<template id="template-boxscore">
 		<section class="team">
 			<h3 class="team-title">
