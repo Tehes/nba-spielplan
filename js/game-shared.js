@@ -3,6 +3,7 @@ export const MODE_STORAGE_KEY = "nba-spielplan_mode";
 export const LEAGUE_STORAGE_KEY = "nba-spielplan_league";
 export const SCHEDULE_CACHE_VERSION = "4";
 export const STANDINGS_CACHE_VERSION = "4";
+export const LIVE_REFRESH_INTERVAL_MS = 10_000;
 export const MODES = {
 	de: {
 		language: "de",
@@ -260,6 +261,53 @@ export const messages = {
 		verdictSkip: "skip it",
 	},
 };
+
+// A validator is usable only after its matching body has been applied on this page.
+export async function readSnapshot(url, apply) {
+	if (!("caches" in globalThis)) {
+		return null;
+	}
+	try {
+		const cached = await caches.match(url, { cacheName: "nba-data-cache" });
+		if (cached) {
+			if (apply(await cached.json()) === false) {
+				return null;
+			}
+			return cached.headers.get("ETag") ?? "";
+		}
+	} catch (error) {
+		console.warn("Cached data could not be loaded:", url, error);
+	}
+	return null;
+}
+
+export async function refreshSnapshot(url, etag, apply) {
+	const headers = etag ? { "If-None-Match": etag } : {};
+	const response = await fetch(url, { cache: "no-store", headers });
+	const stale = response.headers.get("X-Feed-Stale") === "1";
+	const seconds = Number(response.headers.get("X-Refresh-After") ?? 1800);
+	const refreshAt = Date.now() + seconds * 1000;
+	if (response.status === 304 && etag) {
+		return { etag, refreshAt, stale };
+	}
+	if (!response.ok) {
+		throw new Error(`Snapshot request failed: HTTP ${response.status}`);
+	}
+	if (stale && etag !== null && etag !== undefined) {
+		return { etag, refreshAt, stale };
+	}
+	const copy = !stale && "caches" in globalThis ? response.clone() : null;
+	const applied = apply(await response.json());
+	if (applied !== false && copy) {
+		try {
+			const cache = await caches.open("nba-data-cache");
+			await cache.put(url, copy);
+		} catch (error) {
+			console.warn("Snapshot could not be saved:", url, error);
+		}
+	}
+	return { etag: response.headers.get("ETag"), refreshAt, stale };
+}
 
 export function formatMinutes(isoDuration) {
 	if (!isoDuration || typeof isoDuration !== "string") return "";

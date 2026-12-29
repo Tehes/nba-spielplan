@@ -8,11 +8,14 @@ import {
 	getLiveLabel,
 	LEAGUE_STORAGE_KEY,
 	LEAGUES,
+	LIVE_REFRESH_INTERVAL_MS,
 	LOCALES,
 	MANIFEST_BY_LANGUAGE,
 	messages,
 	MODE_STORAGE_KEY,
 	MODES,
+	readSnapshot,
+	refreshSnapshot,
 	SCHEDULE_CACHE_VERSION,
 	STANDINGS_CACHE_VERSION,
 	SUPPORTED_LEAGUES,
@@ -25,44 +28,14 @@ import { computeGameExcitement } from "./excitement.js";
 import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
 import { initServiceWorker } from "./service-worker-manager.js";
 
-async function fetchData(url, updateFunction, forceNetwork = false) {
-	const cacheName = "nba-data-cache"; // never change "-data-" because its used in cleanup
-	const isCoreData = getCoreCacheUrls().has(url);
-	const cache = isCoreData ? await caches.open(cacheName) : null;
-
-	if (!forceNetwork && cache) {
-		const cachedResponse = await cache.match(url);
-		if (cachedResponse) {
-			const cachedJson = await cachedResponse.json();
-			console.log("Cached data loaded");
-			const alreadyRendered = isCoreData && renderedCoreCacheUrls.has(url);
-			if (!alreadyRendered) {
-				updateFunction(cachedJson);
-				if (isCoreData) {
-					renderedCoreCacheUrls.add(url);
-				}
-			}
-			return true;
-		}
-	}
-
-	console.log("Fetching from network...");
-
+async function fetchData(url, updateFunction) {
 	try {
-		const fetchOptions = forceNetwork ? { cache: "no-store" } : undefined;
-		const networkResponse = await fetch(url, fetchOptions);
-		if (networkResponse.ok) {
-			const clonedResponse = isCoreData ? networkResponse.clone() : null;
-			const json = await networkResponse.json();
-			console.log("Fresh data fetched:", json);
-			if (cache && clonedResponse) {
-				cache.put(url, clonedResponse);
-			}
-			updateFunction(json);
-			return true;
-		} else {
-			throw new Error(`Network error! Status: ${networkResponse.status}`);
+		const response = await fetch(url, { cache: "no-store" });
+		if (!response.ok) {
+			throw new Error(`Network error! Status: ${response.status}`);
 		}
+		updateFunction(await response.json());
+		return true;
 	} catch (error) {
 		console.error("Fetching fresh data failed:", error);
 		markRequestFailed();
@@ -115,7 +88,11 @@ let standingsOverall;
 let standingsEast;
 let standingsWest;
 
-const renderedCoreCacheUrls = new Set();
+let snapshotTags = new Map();
+let refreshAt = 0;
+let loading = false;
+let refreshPending = false;
+let needsBackfill = true;
 let lastCheckedDay = getCalendarDayKey(new Date());
 let requestCycleFailed = false;
 let selectedDay = getInitialSelectedDay();
@@ -166,9 +143,7 @@ const manifestLink = document.querySelector("#app-manifest");
 
 // Constants
 const GAME_MAX_DURATION_MS = (3 * 60 + 15) * 60 * 1000; // 3h 15m
-const NEXT_SCHEDULED_GAME_MAX_LOOKAHEAD_MS = 3 * 24 * 60 * 60 * 1000; // 3 days
-const NEXT_SCHEDULED_GAME_GAP_REFRESH_MS = 30 * 60 * 1000; // 30 minutes
-const AUTO_REFRESH_INTERVAL_MS = 1 * 60 * 1000; // 1 minute
+const RETRY_INTERVAL_MS = 60_000;
 const CUP_FINAL_HIDE_MS = 5 * 24 * 60 * 60 * 1000; // 5 days
 const FORCE_SHOW_CUP_BRACKET = false;
 
@@ -305,25 +280,15 @@ function getPlayoffBracketUrl() {
 	return addActiveSeasonQuery(getLeagueApiUrl("/playoffbracket"));
 }
 
-function getCoreCacheUrls() {
-	const urls = [getScheduleUrl(), getStandingsUrl()];
-
+function getRelatedFeeds() {
+	const feeds = [[getStandingsUrl(), handleStandingsData]];
 	if (getCurrentLeague().supportsIstBracket) {
-		urls.push(getIstBracketUrl());
+		feeds.push([getIstBracketUrl(), handleIstBracketData]);
 	}
 	if (getCurrentLeague().supportsPlayoffBracket) {
-		urls.push(getPlayoffBracketUrl());
+		feeds.push([getPlayoffBracketUrl(), handlePlayoffBracketData]);
 	}
-
-	return new Set(urls);
-}
-
-function getCoreDataDirtyKey() {
-	return `${getCurrentLeague().storagePrefix}_coreDataDirty`;
-}
-
-function getNextScheduledGameStorageKey() {
-	return `${getCurrentLeague().storagePrefix}_nextScheduledGame`;
+	return feeds;
 }
 
 function getStandingsPreferenceStorageKey(preference) {
@@ -605,7 +570,6 @@ function rerenderLocalizedUi() {
 		renderMoreGames();
 		renderTopExcitementGames();
 		updateBrackets();
-		storeNextScheduledGame();
 	}
 
 	if (standings) {
@@ -695,6 +659,8 @@ function isCurrentSeasonResponse(json) {
 }
 
 function resetSeasonDependentData() {
+	snapshotTags.clear();
+	needsBackfill = true;
 	standings = null;
 	istBracket = null;
 	playoffBracket = null;
@@ -736,7 +702,11 @@ function resetLeagueData() {
 	divisionsData = {};
 	resetSelectedDay();
 	loadStandingsViewPreferences();
-	renderedCoreCacheUrls.clear();
+	snapshotTags = new Map();
+	refreshAt = 0;
+	loading = false;
+	refreshPending = false;
+	needsBackfill = true;
 	todayEl.replaceChildren();
 	moreEl.replaceChildren();
 	resetTopExcitementSection();
@@ -760,7 +730,6 @@ function setLeague(league) {
 	updateLeagueTabs();
 	resetLeagueData();
 	globalThis.umami?.track("Schedule", { action: "leagueChange", league: currentLeague });
-	startExcitementBackfill(currentLeague);
 	loadData();
 }
 
@@ -882,12 +851,22 @@ function markRequestFailed() {
 }
 
 function updateLive(liveJson) {
+	const previous = liveById;
 	const arr = liveJson?.scoreboard?.games ?? [];
 	liveById = new Map(arr.map((g) => [g.gameId, g]));
 	renderTodaysGames();
 	updateBrackets();
-	markCoreDataDirtyFromLive();
-	storeNextScheduledGame();
+	const newFinal = arr.some((live) =>
+		live.gameStatus === 3 && previous.get(live.gameId)?.gameStatus !== 3 &&
+		games.today.some((game) => game.gameId === live.gameId && game.gameStatus !== 3)
+	);
+	if (newFinal) {
+		if (loading) {
+			refreshPending = true;
+		} else {
+			loadData();
+		}
+	}
 }
 
 /* --------------------------------------------------------------------------------------------------
@@ -1390,22 +1369,31 @@ function renderTodaysGames() {
 	}
 }
 
-function fetchLiveOnce() {
-	fetchData(getScoreboardUrl(), updateLive, true);
+async function fetchLiveOnce() {
+	const poll = livePoll;
+	await fetchData(getScoreboardUrl(), (json) => {
+		if (poll === livePoll && !document.hidden) {
+			updateLive(json);
+		}
+	});
+	// Wait for the response so the next request falls outside the shared cache window.
+	if (poll === livePoll && !document.hidden) {
+		poll.timer = setTimeout(fetchLiveOnce, LIVE_REFRESH_INTERVAL_MS);
+	}
 }
 
 function startLivePolling() {
-	if (!livePoll) {
+	if (!livePoll && !document.hidden) {
 		console.log("Starting live polling...");
+		livePoll = {};
 		fetchLiveOnce();
-		livePoll = setInterval(fetchLiveOnce, AUTO_REFRESH_INTERVAL_MS); // 60 seconds
 	}
 }
 
 function stopLivePolling() {
 	if (livePoll) {
 		console.log("Stopping live polling");
-		clearInterval(livePoll);
+		clearTimeout(livePoll.timer);
 		livePoll = null;
 	}
 }
@@ -1583,7 +1571,6 @@ function fetchExcitementForGame(gameId, leagueId = currentLeague) {
 					reject(err);
 				}
 			},
-			true,
 		)
 			.then((loaded) => {
 				if (!loaded) {
@@ -2191,9 +2178,7 @@ function handleScheduleData(json) {
 		loadTopExcitementGames();
 		updateBrackets();
 	} else {
-		console.log(
-			"Schedule data not available. Skipping schedule rendering.",
-		);
+		throw new Error("Schedule data not available");
 	}
 }
 
@@ -2203,8 +2188,7 @@ function handleStandingsData(json) {
 		!Array.isArray(json.east) ||
 		!Array.isArray(json.west)
 	) {
-		console.log("Standings data not available. Skipping standings rendering.");
-		return;
+		throw new Error("Standings data not available");
 	}
 
 	activeSeason = activeSeason || json.season;
@@ -2284,193 +2268,91 @@ function shouldRerender() {
 		return isLive !== isLiveClass;
 	});
 
-	if (gameTimeWindowChanged) {
+	if (gameTimeWindowChanged || shouldPollLiveGames(now) !== Boolean(livePoll)) {
 		console.log("Live state changed by time window, rerender required.");
 		return true;
 	}
-	console.log("no rerendering needed");
 	return false;
 }
 
-function markCoreDataDirtyFromLive() {
-	const allGames = (games.finished ?? []).concat(games.today ?? [], games.scheduled ?? []);
-	const hasLiveFinalMissingInSchedule = allGames.some((game) => {
-		const live = liveById.get(game.gameId);
-		return live?.gameStatus === 3 && game.gameStatus !== 3;
-	});
-
-	if (hasLiveFinalMissingInSchedule) {
-		localStorage.setItem(getCoreDataDirtyKey(), "true");
+async function loadData() {
+	if (loading || document.hidden) {
+		return;
 	}
-}
+	loading = true;
+	requestCycleFailed = false;
+	const tags = snapshotTags;
+	const scheduleUrl = getScheduleUrl();
 
-function readStoredNextScheduledGame() {
-	const storedNextGame = localStorage.getItem(getNextScheduledGameStorageKey());
-
-	if (!storedNextGame) {
-		return null;
-	}
+	// Switching league or region replaces the map, even if the user quickly switches back.
+	const restore = async (url, apply) => {
+		if (!tags.has(url)) {
+			const tag = await readSnapshot(url, (json) => tags === snapshotTags && apply(json));
+			tags.set(url, tag);
+		}
+	};
+	const refresh = async (url, apply) => {
+		try {
+			const result = await refreshSnapshot(url, tags.get(url), (json) => {
+				if (tags !== snapshotTags) {
+					return false;
+				}
+				if (url !== scheduleUrl && !isCurrentSeasonResponse(json)) {
+					throw new Error("Season changed during refresh");
+				}
+				return apply(json);
+			});
+			if (tags !== snapshotTags) {
+				return;
+			}
+			tags.set(url, result.etag);
+			refreshAt = Math.min(refreshAt, result.refreshAt);
+			if (result.stale) {
+				markRequestFailed();
+			}
+			return !result.stale;
+		} catch (error) {
+			if (tags === snapshotTags) {
+				console.warn("Data refresh failed:", url, error);
+				refreshAt = Math.min(refreshAt, Date.now() + RETRY_INTERVAL_MS);
+				markRequestFailed();
+			}
+			return false;
+		}
+	};
 
 	try {
-		return JSON.parse(storedNextGame);
-	} catch (error) {
-		console.warn("Stored next scheduled game is invalid. Removing stale cache marker.", error);
-		localStorage.removeItem(getNextScheduledGameStorageKey());
-		return null;
-	}
-}
-
-function shouldReloadData() {
-	if (localStorage.getItem(getCoreDataDirtyKey()) === "true") {
-		console.log("Core data marked stale by live data. Data should be reloaded.");
-		return true;
-	}
-
-	const nextGame = readStoredNextScheduledGame();
-
-	if (nextGame) {
-		const nextGameDate = new Date(nextGame.localDate);
-		const now = new Date();
-
-		if (Number.isNaN(nextGameDate.getTime())) {
-			localStorage.removeItem(getNextScheduledGameStorageKey());
-			console.log("Stored next scheduled game has an invalid date. Data should be reloaded.");
-			return true;
+		await restore(scheduleUrl, handleScheduleData);
+		if (tags === snapshotTags && activeSeason) {
+			await Promise.all(getRelatedFeeds().map(([url, apply]) => restore(url, apply)));
 		}
-
-		if (nextGameDate.getTime() - now.getTime() > NEXT_SCHEDULED_GAME_MAX_LOOKAHEAD_MS) {
-			const refreshAfter = new Date(nextGame.refreshAfter);
-
-			if (Number.isNaN(refreshAfter.getTime()) || now.getTime() >= refreshAfter.getTime()) {
-				localStorage.removeItem(getNextScheduledGameStorageKey());
-				console.log("Distant next scheduled game cache marker expired. Data should be reloaded.");
-				return true;
+		if (tags !== snapshotTags || document.hidden) {
+			return;
+		}
+		refreshAt = Infinity;
+		const fresh = await refresh(scheduleUrl, handleScheduleData);
+		if (!fresh || !activeSeason || document.hidden) {
+			return;
+		}
+		await Promise.all(getRelatedFeeds().map(([url, apply]) => refresh(url, apply)));
+		if (tags !== snapshotTags || document.hidden) {
+			return;
+		}
+		if (!requestCycleFailed) {
+			hideRequestWarning();
+		}
+		if (needsBackfill) {
+			needsBackfill = false;
+			startExcitementBackfill(currentLeague);
+		}
+	} finally {
+		if (tags === snapshotTags) {
+			loading = false;
+			if (refreshPending) {
+				refreshPending = false;
+				loadData();
 			}
-
-			console.log("Distant next scheduled game cache marker still valid.");
-			return false;
 		}
-
-		const maxLiveWindowEndTime = new Date(nextGameDate.getTime() + GAME_MAX_DURATION_MS);
-
-		console.log(
-			`Next game: ${
-				nextGameDate.toLocaleString("de-DE", {
-					day: "2-digit",
-					month: "2-digit",
-					year: "numeric",
-					hour: "2-digit",
-					minute: "2-digit",
-				})
-			} | Max live window end: ${
-				maxLiveWindowEndTime.toLocaleTimeString("de-DE", {
-					hour: "2-digit",
-					minute: "2-digit",
-				})
-			} | Now: ${
-				now.toLocaleString("de-DE", {
-					day: "2-digit",
-					month: "2-digit",
-					year: "numeric",
-					hour: "2-digit",
-					minute: "2-digit",
-				})
-			}`,
-		);
-
-		if (now > maxLiveWindowEndTime) {
-			console.log(
-				"Next scheduled game exceeded max live window. Data should be reloaded.",
-			);
-			return true;
-		} else {
-			console.log("Cache still valid.");
-			return false;
-		}
-	} else {
-		console.log("No next scheduled game found. Data should be reloaded.");
-		return true;
-	}
-}
-
-function storeNextScheduledGame() {
-	const allScheduledGames = games.scheduled.concat(
-		games.today,
-	).filter((game) => {
-		const live = liveById.get(game.gameId);
-		const { isPostponed, isFinal } = getGameState(game, live);
-		return !isPostponed && !isFinal;
-	});
-
-	if (allScheduledGames.length === 0) {
-		localStorage.removeItem(getNextScheduledGameStorageKey());
-		return;
-	}
-
-	const nextGame = allScheduledGames.reduce((soonest, game) => {
-		const gameDate = new Date(game.localDate);
-		return gameDate < new Date(soonest.localDate) ? game : soonest;
-	});
-	const nextGameDate = new Date(nextGame.localDate);
-	const now = Date.now();
-	const storedNextGame = { ...nextGame };
-
-	if (nextGameDate.getTime() - now > NEXT_SCHEDULED_GAME_MAX_LOOKAHEAD_MS) {
-		storedNextGame.refreshAfter = new Date(now + NEXT_SCHEDULED_GAME_GAP_REFRESH_MS).toISOString();
-		localStorage.setItem(getNextScheduledGameStorageKey(), JSON.stringify(storedNextGame));
-		console.log("Next scheduled game is too far ahead. Storing short-lived cache marker.");
-		return;
-	}
-
-	localStorage.setItem(getNextScheduledGameStorageKey(), JSON.stringify(storedNextGame));
-}
-
-async function loadData() {
-	requestCycleFailed = false;
-
-	const scheduleLoaded = await fetchData(getScheduleUrl(), handleScheduleData);
-	if (scheduleLoaded) {
-		markCoreDataDirtyFromLive();
-	}
-	await fetchData(getStandingsUrl(), handleStandingsData);
-
-	if (getCurrentLeague().supportsIstBracket) {
-		await fetchData(getIstBracketUrl(), handleIstBracketData);
-	} else {
-		resetCupBracket();
-	}
-	if (getCurrentLeague().supportsPlayoffBracket) {
-		await fetchData(getPlayoffBracketUrl(), handlePlayoffBracketData);
-	} else {
-		resetPlayoffBracket();
-	}
-
-	let canStoreNextScheduledGame = scheduleLoaded;
-	const shouldRefreshCoreData = shouldReloadData();
-
-	if (shouldRefreshCoreData) {
-		const scheduleReloaded = await fetchData(getScheduleUrl(), handleScheduleData, true);
-		canStoreNextScheduledGame = scheduleReloaded;
-		if (scheduleReloaded) {
-			localStorage.removeItem(getCoreDataDirtyKey());
-			markCoreDataDirtyFromLive();
-		}
-		await fetchData(getStandingsUrl(), handleStandingsData, true);
-	}
-
-	if (getCurrentLeague().supportsIstBracket) {
-		await fetchData(getIstBracketUrl(), handleIstBracketData, true);
-	}
-	if (getCurrentLeague().supportsPlayoffBracket) {
-		await fetchData(getPlayoffBracketUrl(), handlePlayoffBracketData, true);
-	}
-
-	if (canStoreNextScheduledGame) {
-		storeNextScheduledGame();
-	}
-
-	if (!requestCycleFailed) {
-		hideRequestWarning();
 	}
 }
 
@@ -2597,23 +2479,30 @@ function init() {
 		renderTodaysGames();
 	});
 
-	document.addEventListener("DOMContentLoaded", async function () {
-		await loadData();
-		startExcitementBackfill(currentLeague);
-	});
-
-	document.addEventListener("visibilitychange", function () {
-		if (document.visibilityState === "visible") {
-			loadData();
+	document.addEventListener("DOMContentLoaded", loadData);
+	globalThis.addEventListener("online", loadData);
+	document.addEventListener("visibilitychange", () => {
+		if (document.hidden) {
+			stopLivePolling();
+			return;
 		}
+		if (shouldRerender()) {
+			rerenderLocalizedUi();
+		}
+		loadData();
 	});
 
 	setInterval(() => {
-		if (shouldRerender() || shouldReloadData()) {
-			renderedCoreCacheUrls.clear();
+		if (document.hidden) {
+			return;
+		}
+		if (shouldRerender()) {
+			rerenderLocalizedUi();
+		}
+		if (Date.now() >= refreshAt) {
 			loadData();
 		}
-	}, 60000);
+	}, LIVE_REFRESH_INTERVAL_MS);
 }
 
 /* --------------------------------------------------------------------------------------------------

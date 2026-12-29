@@ -4,11 +4,14 @@ import {
 	getExcitementVerdictKey,
 	getLiveLabel,
 	LEAGUES,
+	LIVE_REFRESH_INTERVAL_MS,
 	LOCALES,
 	MANIFEST_BY_LANGUAGE,
 	messages,
 	MODE_STORAGE_KEY,
 	MODES,
+	readSnapshot,
+	refreshSnapshot,
 	SCHEDULE_CACHE_VERSION,
 } from "./game-shared.js";
 import { createGameRenderer } from "./game-renderer.js";
@@ -20,7 +23,6 @@ import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-c
 import { initServiceWorker } from "./service-worker-manager.js";
 
 const REFRESH_INTERVAL_MS = 60000;
-const SCHEDULE_REFRESH_MS = 15 * 60000;
 const ODDS_REFRESH_MS = 5 * 60000;
 const GAME_MAX_DURATION_MS = (3 * 60 + 15) * 60 * 1000; // 3h 15m
 let gameId = "";
@@ -35,7 +37,9 @@ let playByPlayFresh = false;
 let renderer = null;
 let refreshing = false;
 let refreshPending = false;
-let lastScheduleRefresh = 0;
+let refreshTimer = null;
+let scheduleRefreshAt = 0;
+let scheduleTag = null;
 let rating = null;
 let ratingRequested = false;
 let statsLoaded = false;
@@ -137,6 +141,13 @@ function getGameStatus() {
 	return getCurrentGameData().gameStatus;
 }
 
+function isLiveGame() {
+	const status = getGameStatus();
+	const elapsed = Date.now() - Date.parse(game.gameDateTimeUTC);
+	return !scheduleFromCache && game.postponedStatus !== "Y" && game.gameStatusText !== "PPD" &&
+		(status === 2 || (status === 1 && elapsed >= 0 && elapsed < GAME_MAX_DURATION_MS));
+}
+
 function isBeforeTipoff() {
 	return getGameStatus() === 1 && game.postponedStatus !== "Y" && game.gameStatusText !== "PPD" &&
 		Date.now() < new Date(game.gameDateTimeUTC).getTime();
@@ -181,38 +192,38 @@ async function cacheGameData(url, data) {
 }
 
 async function loadCachedSchedule() {
-	if (!("caches" in globalThis)) {
-		return;
-	}
 	const requestedMode = mode;
-	const cacheUrl = getScheduleCacheUrl();
-	try {
-		const response = await caches.match(cacheUrl.href, { cacheName: "nba-data-cache" });
-		if (!response) {
-			return;
-		}
-		const data = await response.json();
+	const tag = await readSnapshot(getScheduleCacheUrl(), (data) => {
 		if (requestedMode !== mode) {
-			return;
+			return false;
 		}
 		applyScheduleData(data);
 		if (game) {
 			scheduleFromCache = true;
 			renderGame();
 		}
-	} catch (error) {
-		console.warn("Cached game schedule could not be loaded:", error);
+	});
+	if (requestedMode === mode) {
+		scheduleTag = tag;
 	}
 }
 
 async function loadSchedule() {
 	const requestedMode = mode;
-	const cacheUrl = getScheduleCacheUrl();
-	const data = await fetchGameData("/schedule");
-	applyScheduleData(data);
-	scheduleFromCache = false;
-	lastScheduleRefresh = requestedMode === mode ? Date.now() : 0;
-	await cacheGameData(cacheUrl, data);
+	const result = await refreshSnapshot(getScheduleCacheUrl(), scheduleTag, (data) => {
+		if (requestedMode !== mode) {
+			return false;
+		}
+		applyScheduleData(data);
+	});
+	if (requestedMode === mode) {
+		scheduleTag = result.etag;
+		scheduleRefreshAt = result.refreshAt;
+		scheduleFromCache = result.stale;
+		if (result.stale) {
+			warningEl.classList.remove("hidden");
+		}
+	}
 }
 
 function applyOddsData(data) {
@@ -311,6 +322,7 @@ async function loadRating() {
 }
 
 async function refreshGame() {
+	clearTimeout(refreshTimer);
 	if (document.visibilityState === "hidden") {
 		return;
 	}
@@ -325,7 +337,7 @@ async function refreshGame() {
 			await loadCachedSchedule();
 			await loadCachedOdds();
 		}
-		if (!game || scheduleFromCache || Date.now() - lastScheduleRefresh >= SCHEDULE_REFRESH_MS) {
+		if (!game || scheduleFromCache || Date.now() >= scheduleRefreshAt) {
 			await loadSchedule();
 		}
 		if (!game) {
@@ -333,6 +345,9 @@ async function refreshGame() {
 			return;
 		}
 		renderGame();
+		if (document.hidden) {
+			return;
+		}
 
 		const start = new Date(game.gameDateTimeUTC).getTime();
 		if (getGameStatus() !== 3 && Date.now() >= start - 5 * 60000) {
@@ -353,6 +368,9 @@ async function refreshGame() {
 			}
 		}
 
+		if (document.hidden) {
+			return;
+		}
 		renderGame();
 		if (getGameStatus() >= 2 || game.gameStatus >= 2) {
 			await loadGameStats();
@@ -376,6 +394,12 @@ async function refreshGame() {
 		if (refreshPending) {
 			refreshPending = false;
 			refreshGame();
+		} else if (!document.hidden && (!game || scheduleFromCache || getGameStatus() !== 3)) {
+			let delay = game && isLiveGame() ? LIVE_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS;
+			if (game && isBeforeTipoff()) {
+				delay = Math.min(delay, Date.parse(game.gameDateTimeUTC) - Date.now());
+			}
+			refreshTimer = setTimeout(refreshGame, delay);
 		}
 	}
 }
@@ -426,9 +450,7 @@ function renderGame() {
 	const pregame = status === 1;
 	const date = new Date(game.gameDateTimeUTC);
 	const validDate = !Number.isNaN(date.getTime());
-	const now = Date.now();
-	const soon = pregame && !postponed && validDate && now >= date.getTime() &&
-		now < date.getTime() + GAME_MAX_DURATION_MS;
+	const live = isLiveGame();
 	const awayScore = renderHeroTeam(awayEl, game.awayTeam, currentGame.awayTeam);
 	const homeScore = renderHeroTeam(homeEl, game.homeTeam, currentGame.homeTeam);
 	document.title = `${getGameTitle()} – ${t("appName")}`;
@@ -442,14 +464,14 @@ function renderGame() {
 	}
 	heroEl.style.setProperty("--away-color", getTeamColorValue(game.awayTeam.teamTricode));
 	heroEl.style.setProperty("--home-color", getTeamColorValue(game.homeTeam.teamTricode));
-	stateEl.classList.toggle("is-live", !scheduleFromCache && (status === 2 || soon) && !postponed);
+	stateEl.classList.toggle("is-live", live);
 	stateEl.textContent = scheduleFromCache
 		? ""
 		: postponed
 		? t("postponed")
 		: status === 3
 		? t("final")
-		: status === 2 || soon
+		: live
 		? getLiveLabel(currentGame, t, playByPlayFresh ? playByPlay.game.actions : [])
 		: t("beforeTipoff");
 	scoreEl.textContent = pregame
@@ -658,7 +680,8 @@ function init() {
 			console.warn("Game language could not be saved:", error);
 		}
 		applyMode();
-		lastScheduleRefresh = 0;
+		scheduleRefreshAt = 0;
+		scheduleTag = null;
 		refreshGame();
 	});
 	madeShotsCheckbox.addEventListener("change", () => {
@@ -696,14 +719,12 @@ function init() {
 	retryButton.addEventListener("click", () => refreshGame());
 	document.addEventListener("visibilitychange", () => {
 		if (document.visibilityState === "visible") {
+			scheduleRefreshAt = 0;
 			refreshGame();
+		} else {
+			clearTimeout(refreshTimer);
 		}
 	});
-	setInterval(() => {
-		if (!game || scheduleFromCache || getGameStatus() !== 3) {
-			refreshGame();
-		}
-	}, REFRESH_INTERVAL_MS);
 	refreshGame();
 }
 

@@ -32,8 +32,7 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     final states.
   - Shows broadcast labels based on the selected mode: German broadcasts in `DE`, US broadcasts in
     `EN (US)`, and no broadcast labels in `EN`.
-  - Polls the live scoreboard every minute while at least one game is live, overlaying in-progress
-    scores.
+  - Checks the scoreboard every 10 seconds while a game is live and the page is visible.
   - Entire game cards link to the game detail page, including scheduled, live, and finished games.
   - A selected day other than today is stored in the URL as `date=YYYY-MM-DD`, so browser Back
     and reloading restore it. Today uses no date parameter; without a valid date, the schedule starts with today.
@@ -115,8 +114,9 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     score. Scores are always visible here, independently of the schedule's spoiler preference.
   - Overview, Boxscore, and Play-by-Play use the game rendering module. `#overview`, `#boxscore`,
     and `#playbyplay` can select a tab directly.
-  - Active games refresh every minute while the page is visible. Scheduled games check for tip-off;
-    the schedule refreshes every 15 minutes, and finished games stop polling.
+  - Live scores, box scores and play-by-play refresh every 10 seconds while the page is visible.
+    Scheduled games check for tip-off.
+    Game details share the schedule's offline copy and refresh timing. Finished games stop polling.
   - Before scheduled NBA tip-off, Overview shows estimated win probabilities when FanDuel odds are
     available. Team-colored bars and rounded percentages add up to 100%. Odds refresh at most every
     five minutes while the page is visible, using the endpoint's 60-second HTTP cache.
@@ -170,29 +170,34 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 
 | Endpoint               | Purpose                         | Notes                                                                                    |
 | ---------------------- | ------------------------------- | ---------------------------------------------------------------------------------------- |
-| `/schedule`            | Raw league schedule             | Fetched fresh per request; client Cache API handles reuse.                               |
+| `/schedule`            | Raw league schedule             | Shared per league and broadcast region, with a separate offline copy on the device.       |
 | `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                       |
-| `/scoreboard`          | Live in-day scoreboard feed     | Always proxied without caching; powers the game detail page and in-day score updates. |
+| `/scoreboard`          | Live in-day scoreboard feed     | Schedule and game detail pages share a 10-second cache per league.                       |
 | `/odds`                | Estimated win probabilities     | NBA-only; normalizes FanDuel win odds to 100%; HTTP-cacheable for 60 seconds.             |
 | `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                      |
 | `/backfill-excitement` | Excitement cache warmup         | POST queues a batch of up to eight missing ratings for the active league.                 |
 | `/fetch-excitement`    | Specific cached ratings         | POST reads requested ratings from SQLite and returns `scores` plus `missing`.             |
 | `/playoffbracket`      | Official playoff bracket JSON   | NBA/WNBA; returns `available: false` until the active season's feed exists.              |
 | `/istbracket`          | NBA Cup (IST) bracket JSON      | NBA-only; returns `available: false` until the active season's feed exists.              |
-| `/boxscore/:id`        | Per-game boxscore               | Uncached proxy to the active league's live boxscore JSON.                                |
-| `/playbyplay/:id`      | Per-game play-by-play           | Uncached proxy to the active league's live play-by-play JSON.                            |
+| `/boxscore/:id`        | Per-game boxscore               | Live box scores are cached for 10 seconds and final box scores for 24 hours.              |
+| `/playbyplay/:id`      | Per-game play-by-play           | Live plays are cached for 10 seconds. Game details and ratings share final plays for 24 hours. |
 
-Each league has its own SQLite-backed Durable Object. It stores the season and ratings,
-advancing the season only when a new schedule contains a valid game. The frontend includes
-the active season in standings and bracket cache URLs so old payloads cannot mix with a new
-schedule. For core data, `fetchData` checks the Cache API before hitting the network. During
-live games, the app polls `/scoreboard` every minute and updates the scores on the game cards.
+Each league has its own SQLite-backed Durable Object. It stores the season and ratings and
+shares schedules, standings and tournament brackets across visits. The season advances only
+when a new schedule contains a valid game. The frontend keeps standings and brackets separate
+by season. It displays the offline copy first and sends its version to the Worker. If nothing
+changed, the Worker returns only the next check time and other response headers.
+
+During live games, visitors share each live feed for 10 seconds. A new final prompts
+a schedule check. If nobody is watching, the next visit checks for results once the game window
+has elapsed. When no game is scheduled within three days, a visit can trigger a check after
+30 minutes to catch newly announced playoff dates.
 
 After the initial page load, the client starts a non-blocking `/backfill-excitement` request
 and sends batches of finished game IDs to `/fetch-excitement`. Only `missing` IDs fall back to client-side
 play-by-play calculation. Once regular-season progress reaches 100%, the client reads
 `/top-excitement` and renders the cached Top 10 list when items are available. The client keeps NBA
-and WNBA cache keys separate for schedule, standings, scoreboard, next-game markers, and excitement
+and WNBA cache keys separate for schedule, standings, brackets, and excitement
 ratings. NBA and WNBA playoff brackets remain hidden until the official feed contains series for
 the active season. The service worker uses stale-while-revalidate for the app shell and allowed static assets,
 while core API payloads use the client's separate data cache.
