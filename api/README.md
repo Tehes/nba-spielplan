@@ -103,7 +103,7 @@ its active season, scores and Top 10. Preserve the Worker name, class and
 object names across deployments.
 
 After a successful foreground container
-fetch, the league can process up to eight missing ratings in the background.
+fetch, the league can process up to 15 missing ratings in the background.
 Cache hits never trigger a batch. Only one batch per league can run at a time.
 It requires a fresh stored schedule and considers finished games from six
 hours after tip-off. It shares cached and pending play-by-play with visitors.

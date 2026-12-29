@@ -195,7 +195,7 @@ a schedule check. If nobody is watching, the next visit checks for results once 
 has elapsed. When no game is scheduled within three days, a visit can trigger a check after
 30 minutes to catch newly announced playoff dates.
 
-When a visitor's request uses the feed container, the Worker can fill in up to eight missing
+When a visitor's request uses the feed container, the Worker can fill in up to 15 missing
 ratings in the background. It reuses cached play-by-play and never starts the container for
 this work. The client sends only finished game IDs without a local rating to
 `/fetch-excitement`. If a rating is unavailable, the app calculates it from the final
