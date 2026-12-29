@@ -9,6 +9,10 @@ export function createGameRenderer(gameOverlayEl, options) {
 	const previousMatchupsSectionEl = documentEl.querySelector("#previous-matchups-section");
 	const previousMatchupsEl = documentEl.querySelector("#previous-matchups");
 	const checkboxPlayByPlayMadeShots = gameOverlayEl.querySelector("#playbyplay-panel input");
+	const playsEl = gameOverlayEl.querySelector("#playbyplay");
+	const playTemplate = documentEl.getElementById("template-play-by-play");
+	const renderedPlays = new Map();
+	let lastMadeShotsOnly;
 
 	function renderBoxscore(json) {
 		const game = json && json.game;
@@ -21,86 +25,117 @@ export function createGameRenderer(gameOverlayEl, options) {
 		renderBoxscoreTeam(game.homeTeam, game.gameStatus === 2);
 	}
 
+	function renderPlay(item, action, previous) {
+		if (!previous || action.actionType !== previous.actionType) {
+			item.classList.toggle("period-marker", action.actionType === "period" || action.actionType === "game");
+		}
+		if (action.teamTricode !== previous?.teamTricode) {
+			if (action.teamTricode) {
+				item.style.setProperty("--team-color", getTeamColorValue(action.teamTricode));
+			} else {
+				item.style.removeProperty("--team-color");
+			}
+		}
+
+		if (!previous || action.period !== previous.period || action.clock !== previous.clock) {
+			const period = Number(action.period);
+			const periodLabel = period <= 4 ? `Q${period}` : period === 5 ? "OT" : `OT${period - 4}`;
+			const timeLabel = `${periodLabel} - ${formatMinutes(action.clock)}`;
+			const timeEl = item.querySelector(".time");
+			if (timeEl.textContent !== timeLabel) {
+				timeEl.textContent = timeLabel;
+			}
+		}
+		if ((action.description || "") !== (previous?.description || "")) {
+			item.querySelector(".description").textContent = action.description || "";
+		}
+
+		const made = action.shotResult === "Made";
+		const wasMade = previous?.shotResult === "Made";
+		if (!previous || made !== wasMade) {
+			item.querySelector(".score").classList.toggle("hidden", !made);
+		}
+		if (!made && !wasMade) {
+			return;
+		}
+
+		if (made !== wasMade || action.teamTricode !== previous?.teamTricode) {
+			const { awayTeam, homeTeam } = gameOverlayEl.dataset;
+			if (made !== wasMade) {
+				item.querySelector(".score-away .team").textContent = made ? awayTeam : "";
+				item.querySelector(".score-home .team").textContent = made ? homeTeam : "";
+			}
+			const awayValue = item.querySelector(".score-away .score-value");
+			const homeValue = item.querySelector(".score-home .score-value");
+			awayValue.classList.toggle("made", made && awayTeam === action.teamTricode);
+			homeValue.classList.toggle("made", made && homeTeam === action.teamTricode);
+		}
+		if (made !== wasMade || action.scoreAway !== previous?.scoreAway) {
+			item.querySelector(".score-away .score-value").textContent = made ? action.scoreAway : "";
+		}
+		if (made !== wasMade || action.scoreHome !== previous?.scoreHome) {
+			item.querySelector(".score-home .score-value").textContent = made ? action.scoreHome : "";
+		}
+	}
+
 	function renderPlayByPlay(json) {
 		if (json?.game && json.game.gameId !== gameOverlayEl.dataset.gameId) {
 			return;
 		}
 		const actions = json?.game?.actions || [];
-		const template = documentEl.getElementById("template-play-by-play");
-		const panel = documentEl.querySelector("#playbyplay");
-
 		if (!actions.length) {
-			panel.replaceChildren();
-			const p = document.createElement("p");
+			renderedPlays.clear();
+			const p = documentEl.createElement("p");
 			p.textContent = t("loadingPlays");
-			panel.appendChild(p);
+			playsEl.replaceChildren(p);
 			return;
 		}
-		panel.replaceChildren();
 
-		const filtered = actions.filter((a) => {
-			if (a.actionType === "substitution") return false;
+		const madeShotsOnly = checkboxPlayByPlayMadeShots.checked;
+		// The game page can replace the list with a status message between feeds.
+		const hasMessage = playsEl.hasChildNodes() && !playsEl.firstElementChild?.classList.contains("item");
+		if (madeShotsOnly !== lastMadeShotsOnly || hasMessage) {
+			renderedPlays.clear();
+			playsEl.replaceChildren();
+			lastMadeShotsOnly = madeShotsOnly;
+		}
+
+		const visible = new Map();
+		for (const action of actions) {
+			if (action.actionType === "substitution") {
+				continue;
+			}
 			if (
-				checkboxPlayByPlayMadeShots.checked && a.shotResult !== "Made" &&
-				a.actionType !== "period" && a.actionType !== "game"
+				madeShotsOnly && action.shotResult !== "Made" &&
+				action.actionType !== "period" && action.actionType !== "game"
 			) {
-				return false;
+				continue;
 			}
-			return true;
-		});
+			// Keep actions without a unique number separate instead of overwriting another play.
+			const number = action.actionNumber;
+			visible.set(visible.has(number) ? action : number ?? action, action);
+		}
 
-		filtered.forEach((action) => {
-			const item = template.content.firstElementChild.cloneNode(true);
-			if (action.actionType === "period" || action.actionType === "game") {
-				item.classList.add("period-marker");
+		for (const [key, { item }] of renderedPlays) {
+			if (!visible.has(key)) {
+				item.remove();
+				renderedPlays.delete(key);
 			}
+		}
 
-			if (action.teamTricode) {
-				item.style.setProperty("--team-color", getTeamColorValue(action.teamTricode));
-			}
-
-			const timeEl = item.querySelector(".time");
-			const descEl = item.querySelector(".description");
-			const scoreEl = item.querySelector(".score");
-			const awayTeamEl = scoreEl.querySelector(".score-away .team");
-			const homeTeamEl = scoreEl.querySelector(".score-home .team");
-			const awayValueEl = scoreEl.querySelector(".score-away .score-value");
-			const homeValueEl = scoreEl.querySelector(".score-home .score-value");
-
-			const clock = formatMinutes(action.clock);
-			const period = Number(action.period);
-			let periodLabel = "";
-
-			if (period <= 4) {
-				periodLabel = `Q${period}`;
+		// The feed determines the order. CSS displays the last action at the top.
+		let nextItem = playsEl.firstElementChild;
+		for (const [key, action] of visible) {
+			const previous = renderedPlays.get(key);
+			const item = previous?.item ?? playTemplate.content.firstElementChild.cloneNode(true);
+			renderPlay(item, action, previous?.action);
+			renderedPlays.set(key, { item, action });
+			if (item === nextItem) {
+				nextItem = nextItem.nextElementSibling;
 			} else {
-				const otIndex = period - 4;
-				periodLabel = otIndex === 1 ? "OT" : `OT${otIndex}`;
+				playsEl.insertBefore(item, nextItem);
 			}
-
-			const timeLabel = `${periodLabel} - ${clock}`;
-			timeEl.textContent = timeLabel;
-			descEl.textContent = action.description || "";
-
-			// show score only if made shot
-			if (action.shotResult === "Made") {
-				const scoredTeam = action.teamTricode;
-				const awayTeam = gameOverlayEl.dataset.awayTeam;
-				const homeTeam = gameOverlayEl.dataset.homeTeam;
-
-				awayTeamEl.textContent = awayTeam;
-				awayValueEl.textContent = action.scoreAway;
-				awayValueEl.classList.toggle("made", awayTeam === scoredTeam);
-
-				homeTeamEl.textContent = homeTeam;
-				homeValueEl.textContent = action.scoreHome;
-				homeValueEl.classList.toggle("made", homeTeam === scoredTeam);
-			} else {
-				scoreEl.classList.add("hidden");
-			}
-
-			panel.appendChild(item);
-		});
+		}
 	}
 
 	function renderOverview(game) {
