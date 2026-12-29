@@ -87,7 +87,6 @@ let snapshotTags = new Map();
 let refreshAt = 0;
 let loading = false;
 let refreshPending = false;
-let needsBackfill = true;
 let lastCheckedDay = getCalendarDayKey(new Date());
 let requestCycleFailed = false;
 let selectedDay = getInitialSelectedDay();
@@ -585,7 +584,6 @@ function isCurrentSeasonResponse(json) {
 
 function resetSeasonDependentData() {
 	snapshotTags.clear();
-	needsBackfill = true;
 	standings = null;
 	istBracket = null;
 	playoffBracket = null;
@@ -633,7 +631,6 @@ function resetLeagueData() {
 	refreshAt = 0;
 	loading = false;
 	refreshPending = false;
-	needsBackfill = true;
 	todayEl.replaceChildren();
 	moreEl.replaceChildren();
 	resetTopExcitementSection();
@@ -1300,14 +1297,6 @@ function renderTodaysGames() {
 		scoreboard.start(currentLeague);
 	} else {
 		scoreboard.stop();
-	}
-}
-
-async function startExcitementBackfill(leagueId) {
-	try {
-		await fetchApi(getApiUrl("/backfill-excitement", leagueId), { method: "POST" });
-	} catch (error) {
-		console.warn("Excitement backfill could not be started:", error);
 	}
 }
 
@@ -2125,10 +2114,6 @@ async function loadData() {
 		}
 		if (!requestCycleFailed) {
 			hideRequestWarning();
-		}
-		if (needsBackfill) {
-			needsBackfill = false;
-			startExcitementBackfill(currentLeague);
 		}
 	} finally {
 		if (tags === snapshotTags) {

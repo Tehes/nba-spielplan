@@ -178,7 +178,6 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 | `/scoreboard`          | Live in-day scoreboard feed     | Schedule and game detail pages share a 10-second cache per league.                       |
 | `/odds`                | Estimated win probabilities     | NBA only. All games share one normalized FanDuel feed for 15 minutes.                     |
 | `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                      |
-| `/backfill-excitement` | Excitement cache warmup         | POST queues a batch of up to eight missing ratings for the active league.                 |
 | `/fetch-excitement`    | Specific cached ratings         | POST reads requested ratings from SQLite and returns `scores` plus `missing`.             |
 | `/playoffbracket`      | Official playoff bracket JSON   | NBA/WNBA; returns `available: false` until the active season's feed exists.              |
 | `/istbracket`          | NBA Cup (IST) bracket JSON      | NBA-only; returns `available: false` until the active season's feed exists.              |
@@ -196,9 +195,11 @@ a schedule check. If nobody is watching, the next visit checks for results once 
 has elapsed. When no game is scheduled within three days, a visit can trigger a check after
 30 minutes to catch newly announced playoff dates.
 
-After the initial page load, the client starts a non-blocking `/backfill-excitement` request
-and sends only finished game IDs without a local rating to `/fetch-excitement`. If a rating is
-unavailable, the app calculates it from the final play-by-play. Once regular-season progress reaches 100%, the client reads
+When a visitor's request uses the feed container, the Worker can fill in up to eight missing
+ratings in the background. It reuses cached play-by-play and never starts the container for
+this work. The client sends only finished game IDs without a local rating to
+`/fetch-excitement`. If a rating is unavailable, the app calculates it from the final
+play-by-play. Once regular-season progress reaches 100%, the client reads
 `/top-excitement` and renders the cached Top 10 list when items are available. The client keeps NBA
 and WNBA cache keys separate for schedule, standings, brackets, and excitement
 ratings. NBA and WNBA playoff brackets remain hidden until the official feed contains series for
