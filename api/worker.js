@@ -68,6 +68,7 @@ const SCHEDULE_LOOKAHEAD_MS = 3 * 24 * HOUR_MS;
 const GAP_REFRESH_MS = 30 * 60 * 1000;
 const FINAL_RETRY_MS = 60 * 1000;
 const FEED_FALLBACK_MS = 24 * HOUR_MS;
+const ODDS_TTL_MS = 15 * 60 * 1000;
 const LIVE_FEED_TTL_MS = 10_000;
 const FINAL_GAME_TTL_MS = 24 * HOUR_MS;
 
@@ -597,6 +598,26 @@ export class LeagueState extends DurableObject {
 		}
 	}
 
+	async getOdds() {
+		// All NBA games share one feed, independent of schedule and standings updates.
+		if (this.pendingFeeds.has("odds")) {
+			return this.pendingFeeds.get("odds");
+		}
+		const kv = this.ctx.storage.kv;
+		const cached = kv.get("odds");
+		if (cached?.expires > Date.now()) {
+			return cached;
+		}
+		const pending = fetchUpstream(NBA_ODDS_URL).then((data) => {
+			const payload = buildOddsPayload(data);
+			const entry = { payload, expires: Date.parse(payload.updatedAt) + ODDS_TTL_MS };
+			kv.put("odds", entry);
+			return entry;
+		}).finally(() => this.pendingFeeds.delete("odds"));
+		this.pendingFeeds.set("odds", pending);
+		return await pending;
+	}
+
 	async getStandings() {
 		const league = this.league;
 		const season = await this.getSeason();
@@ -1033,9 +1054,10 @@ async function routeRequest(req) {
 				});
 			}
 
-			const data = await fetchUpstream(NBA_ODDS_URL);
-			const response = respondWithCors(buildOddsPayload(data), origin);
-			response.headers.set("Cache-Control", "public, max-age=60");
+			const { payload, expires } = await state.getOdds();
+			const remaining = Math.max(0, Math.floor((expires - Date.now()) / 1000));
+			const response = respondWithCors(payload, origin);
+			response.headers.set("Cache-Control", `public, max-age=${remaining}, must-revalidate`);
 			return response;
 		}
 

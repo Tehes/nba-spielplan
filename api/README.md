@@ -33,7 +33,6 @@ expired data triggers a refresh. There are no scheduled container starts.
 NBA and WNBA have separate stores. The schedule has one entry for Germany
 (also used by `region=none`) and one for the US. Ratings backfill reuses the
 last refreshed region. A new season excludes every previous-season snapshot.
-Odds retain their separate 60-second HTTP cache.
 
 The PWA renders its offline copy first. When opened or brought to the
 foreground, it sends the stored `ETag` as `If-None-Match`. A matching
@@ -45,6 +44,14 @@ If a refresh fails, the Worker can reuse a same-season snapshot for up to
 24 hours after expiry. This also covers a temporary drop in the number of
 finals for that region. The Worker sets `X-Feed-Stale: 1` and retries on
 the next request. The browser keeps its last successful copy.
+
+### Pregame odds
+
+The NBA `LeagueState` stores one normalized odds feed for all games, including
+a valid empty list. Concurrent requests share one fetch. The next request
+after 15 minutes refreshes the feed. A failed refresh returns an error
+without extending the cache window. The original `updatedAt` stays unchanged
+on hits, and HTTP `max-age` covers only the remaining seconds.
 
 ### Live feeds
 
