@@ -2,12 +2,21 @@
 Imports
 ---------------------------------------------------------------------------------------------------*/
 import {
-	API_BASE_URL,
 	BUCKETS_URL,
+	canRefresh,
+	createScoreboardPoller,
+	fetchApi,
+	fetchRatings,
+	getApiUrl,
 	getBroadcastLabels,
+	getFinalRating,
+	getGameState,
 	getLiveLabel,
+	getScheduleGames,
+	getScheduleUrl,
 	LEAGUE_STORAGE_KEY,
 	LEAGUES,
+	listenForFeedActivity,
 	LIVE_REFRESH_INTERVAL_MS,
 	LOCALES,
 	MANIFEST_BY_LANGUAGE,
@@ -16,7 +25,6 @@ import {
 	MODES,
 	readSnapshot,
 	refreshSnapshot,
-	SCHEDULE_CACHE_VERSION,
 	STANDINGS_CACHE_VERSION,
 	SUPPORTED_LEAGUES,
 	SUPPORTED_MODES,
@@ -24,24 +32,8 @@ import {
 import { getGamePageUrl } from "./game-links.js";
 import { setTeamLogo } from "./team-logos.js";
 import { getMatchupColors } from "./game-colors.js";
-import { computeGameExcitement } from "./excitement.js";
 import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
 import { initServiceWorker } from "./service-worker-manager.js";
-
-async function fetchData(url, updateFunction) {
-	try {
-		const response = await fetch(url, { cache: "no-store" });
-		if (!response.ok) {
-			throw new Error(`Network error! Status: ${response.status}`);
-		}
-		updateFunction(await response.json());
-		return true;
-	} catch (error) {
-		console.error("Fetching fresh data failed:", error);
-		markRequestFailed();
-		return false;
-	}
-}
 
 /* --------------------------------------------------------------------------------------------------
 Variables
@@ -62,11 +54,13 @@ let currentBroadcastRegion = getModeBroadcastRegion(currentMode);
 
 // Data Holders
 let liveById = new Map();
-let livePoll = null;
+const scoreboard = createScoreboardPoller(updateLive, markRequestFailed);
+let scheduleFromCache = true;
 const excitementCache = new Map();
+const pendingRatings = new Map();
 const topExcitementByLeague = new Map();
 
-let schedule;
+let scheduleGames = [];
 let standings;
 let activeSeason = null;
 let games = {
@@ -142,7 +136,6 @@ const finalsEl = document.querySelector("#finals");
 const manifestLink = document.querySelector("#app-manifest");
 
 // Constants
-const GAME_MAX_DURATION_MS = (3 * 60 + 15) * 60 * 1000; // 3h 15m
 const RETRY_INTERVAL_MS = 60_000;
 const CUP_FINAL_HIDE_MS = 5 * 24 * 60 * 60 * 1000; // 5 days
 const FORCE_SHOW_CUP_BRACKET = false;
@@ -220,73 +213,19 @@ function getCurrentLeague() {
 	return LEAGUES[currentLeague] || LEAGUES.nba;
 }
 
-function getLeagueApiUrl(path, leagueId = currentLeague) {
-	const league = LEAGUES[leagueId] || LEAGUES.nba;
-	return `${API_BASE_URL}${path}${league.query}`;
-}
-
-function addApiQueryParam(url, key, value) {
-	const separator = url.includes("?") ? "&" : "?";
-	return `${url}${separator}${key}=${encodeURIComponent(value)}`;
-}
-
-function addActiveSeasonQuery(url) {
-	return activeSeason ? addApiQueryParam(url, "season", activeSeason) : url;
-}
-
-function getScheduleUrl() {
-	const scheduleUrl = addApiQueryParam(getLeagueApiUrl("/schedule"), "region", currentBroadcastRegion);
-	return addApiQueryParam(scheduleUrl, "scheduleVersion", SCHEDULE_CACHE_VERSION);
-}
-
-function getStandingsUrl() {
-	const standingsUrl = addApiQueryParam(
-		getLeagueApiUrl("/standings"),
-		"standingsVersion",
-		STANDINGS_CACHE_VERSION,
-	);
-	return addActiveSeasonQuery(standingsUrl);
-}
-
-function getScoreboardUrl() {
-	return getLeagueApiUrl("/scoreboard");
-}
-
-function getPlayByPlayUrl(gameId, leagueId = currentLeague) {
-	return getLeagueApiUrl(`/playbyplay/${gameId}`, leagueId);
-}
-
-function getBackfillExcitementUrl(leagueId = currentLeague) {
-	return getLeagueApiUrl("/backfill-excitement", leagueId);
-}
-
-function getFetchExcitementUrl(leagueId = currentLeague) {
-	return getLeagueApiUrl("/fetch-excitement", leagueId);
-}
-
-function getTopExcitementUrl(leagueId = currentLeague) {
-	return addApiQueryParam(getLeagueApiUrl("/top-excitement", leagueId), "limit", "10");
-}
-
 function getExcitementCacheKey(leagueId, gameId) {
 	return `${leagueId}:${gameId}`;
 }
 
-function getIstBracketUrl() {
-	return addActiveSeasonQuery(getLeagueApiUrl("/istbracket"));
-}
-
-function getPlayoffBracketUrl() {
-	return addActiveSeasonQuery(getLeagueApiUrl("/playoffbracket"));
-}
-
 function getRelatedFeeds() {
-	const feeds = [[getStandingsUrl(), handleStandingsData]];
+	const season = activeSeason;
+	const standingsUrl = getApiUrl("/standings", currentLeague, { standingsVersion: STANDINGS_CACHE_VERSION, season });
+	const feeds = [[standingsUrl, handleStandingsData]];
 	if (getCurrentLeague().supportsIstBracket) {
-		feeds.push([getIstBracketUrl(), handleIstBracketData]);
+		feeds.push([getApiUrl("/istbracket", currentLeague, { season }), handleIstBracketData]);
 	}
 	if (getCurrentLeague().supportsPlayoffBracket) {
-		feeds.push([getPlayoffBracketUrl(), handlePlayoffBracketData]);
+		feeds.push([getApiUrl("/playoffbracket", currentLeague, { season }), handlePlayoffBracketData]);
 	}
 	return feeds;
 }
@@ -356,7 +295,7 @@ function getScheduleDateBounds() {
 	let min = null;
 	let max = null;
 
-	getScheduleGames().forEach((game) => {
+	scheduleGames.forEach((game) => {
 		if (!hasValidLocalDate(game)) {
 			return;
 		}
@@ -451,7 +390,7 @@ function getSelectedDayGames() {
 	}
 
 	const selectedDayKey = getCalendarDayKey(selectedDay);
-	const dayGames = getScheduleGames().filter((game) => {
+	const dayGames = scheduleGames.filter((game) => {
 		return hasValidLocalDate(game) && getCalendarDayKey(game.localDate) === selectedDayKey;
 	});
 
@@ -492,12 +431,12 @@ function getMoreViewGames() {
 	return sortGamesByLocalDate(gamesToDisplay);
 }
 
+function getScheduleGameState(game, now) {
+	return getGameState(game, { live: liveById.get(game.gameId), now, fromCache: scheduleFromCache });
+}
+
 function shouldPollLiveGames(now) {
-	return games.today.some((game) => {
-		const live = liveById.get(game.gameId);
-		const { isLive } = getGameState(game, live, now);
-		return isLive;
-	});
+	return games.today.some((game) => getScheduleGameState(game, now).isLive);
 }
 
 function syncModeUrl() {
@@ -561,7 +500,7 @@ function applyStaticTranslations() {
 function rerenderLocalizedUi() {
 	lastCheckedDay = getCalendarDayKey(new Date());
 
-	if (schedule) {
+	if (scheduleGames.length) {
 		prepareGameData();
 		updateBroadcasterPicker();
 		setProgressBar();
@@ -596,11 +535,11 @@ function setMode(mode) {
 	selectedBroadcasters.clear();
 	broadcasterSelectionOnOpen = null;
 	broadcasterPicker.open = false;
-	const previousScheduleUrl = getScheduleUrl();
+	const previousScheduleUrl = getScheduleUrl(currentLeague, currentBroadcastRegion);
 	currentMode = mode;
 	applyMode();
 
-	if (getScheduleUrl() !== previousScheduleUrl) {
+	if (getScheduleUrl(currentLeague, currentBroadcastRegion) !== previousScheduleUrl) {
 		resetLeagueData();
 		loadData();
 	}
@@ -643,17 +582,6 @@ function getScheduleSeason(scheduleJson) {
 	return scheduleJson?.leagueSchedule?.seasonYear || scheduleJson?.meta?.seasonYear || null;
 }
 
-function getValidScheduleGames(scheduleJson) {
-	const dates = scheduleJson?.leagueSchedule?.gameDates ?? [];
-
-	return dates.flatMap((date) => date.games ?? []).filter((game) => {
-		const gameDate = new Date(game?.gameDateTimeUTC);
-		return typeof game?.gameId === "string" &&
-			game.gameId.length > 0 &&
-			!Number.isNaN(gameDate.getTime());
-	});
-}
-
 function isCurrentSeasonResponse(json) {
 	return typeof json?.season === "string" && (!activeSeason || json.season === activeSeason);
 }
@@ -669,6 +597,7 @@ function resetSeasonDependentData() {
 	overallData = [];
 	divisionsData = {};
 	excitementCache.clear();
+	pendingRatings.clear();
 	topExcitementByLeague.delete(currentLeague);
 	resetStandingsRows();
 	resetTopExcitementSection();
@@ -681,11 +610,13 @@ function resetLeagueData() {
 	selectedBroadcasters.clear();
 	broadcasterSelectionOnOpen = null;
 	broadcasterPicker.open = false;
-	stopLivePolling();
+	scoreboard.stop();
+	scheduleFromCache = true;
 	liveById = new Map();
 	excitementCache.clear();
+	pendingRatings.clear();
 	topExcitementByLeague.clear();
-	schedule = null;
+	scheduleGames = [];
 	updateBroadcasterPicker();
 	standings = null;
 	activeSeason = null;
@@ -737,8 +668,6 @@ function setLeague(league) {
 PREPARATION
 ---------------------------------------------------------------------------------------------------*/
 function prepareGameData() {
-	const allGames = schedule.leagueSchedule.gameDates.flatMap((d) => d.games || []);
-
 	const now = new Date();
 	const todayStart = getStartOfCalendarDay(now);
 	const tomorrowStart = addCalendarDays(todayStart, 1);
@@ -747,7 +676,7 @@ function prepareGameData() {
 	games.finished = [];
 	games.scheduled = [];
 
-	allGames.forEach((game) => {
+	scheduleGames.forEach((game) => {
 		game.localDate = new Date(game.gameDateTimeUTC);
 
 		// Format date and time for display
@@ -767,8 +696,7 @@ function prepareGameData() {
 			});
 		}
 
-		const live = liveById.get(game.gameId);
-		const { isPostponed, isFinal, isLive } = getGameState(game, live, now);
+		const { isPostponed, isFinal, isLive } = getScheduleGameState(game, now);
 		const isToday = game.localDate >= todayStart && game.localDate < tomorrowStart;
 
 		if (isToday || isLive) games.today.push(game);
@@ -850,16 +778,20 @@ function markRequestFailed() {
 	showRequestWarning();
 }
 
-function updateLive(liveJson) {
-	const previous = liveById;
-	const arr = liveJson?.scoreboard?.games ?? [];
-	liveById = new Map(arr.map((g) => [g.gameId, g]));
+function updateLive(gamesById) {
+	const newFinal = games.today.some((game) =>
+		game.gameStatus !== 3 && liveById.get(game.gameId)?.gameStatus !== 3 &&
+		gamesById.get(game.gameId)?.gameStatus === 3
+	);
+	// A game can drop off the scoreboard before the new schedule arrives.
+	for (const [id, previous] of liveById) {
+		if (previous.gameStatus === 3 && gamesById.get(id)?.gameStatus !== 3) {
+			gamesById.set(id, previous);
+		}
+	}
+	liveById = gamesById;
 	renderTodaysGames();
 	updateBrackets();
-	const newFinal = arr.some((live) =>
-		live.gameStatus === 3 && previous.get(live.gameId)?.gameStatus !== 3 &&
-		games.today.some((game) => game.gameId === live.gameId && game.gameStatus !== 3)
-	);
 	if (newFinal) {
 		if (loading) {
 			refreshPending = true;
@@ -1245,8 +1177,8 @@ function renderTodaysGames() {
 
 	if (selectedGames.length > 0) {
 		selectedGames.forEach((g) => {
-			const live = liveById.get(g.gameId);
-			const { isPostponed, isFinal, isLive } = getGameState(g, live, now);
+			const state = getScheduleGameState(g, now);
+			const { isPostponed, isFinal, isLive } = state;
 			const template = document.querySelector("#template-today");
 			const clone = template.content.cloneNode(true);
 			const card = clone.querySelector(".card");
@@ -1301,23 +1233,29 @@ function renderTodaysGames() {
 			if (isFinal) {
 				// FINAL
 				date.classList.remove("live");
+				date.textContent = t("final");
 				if (checkboxShowRating.checked) {
 					const cacheKey = getExcitementCacheKey(ratingLeague, g.gameId);
 					const cachedScore = excitementCache.get(cacheKey);
-					if (cachedScore != null) {
+					if (cachedScore !== undefined) {
 						date.textContent = formatExcitementRating(cachedScore);
-					} else {
-						date.textContent = "…";
-						pendingExcitementRatings.push({ gameId: g.gameId, element: date });
+					} else if (canRefresh() && !scheduleFromCache) {
+						// A schedule refresh can replace the card while its rating is still loading.
+						let request = pendingRatings.get(cacheKey);
+						if (!request) {
+							request = { gameId: g.gameId, cacheKey };
+							pendingRatings.set(cacheKey, request);
+							pendingExcitementRatings.push(request);
+						}
+						request.element = date;
+						if (!request.waiting) {
+							date.textContent = "…";
+						}
 					}
-				} else {
-					date.textContent = t("final");
 				}
 				if (checkboxShowScores.checked) {
-					const liveAway = live?.awayTeam?.score;
-					const liveHome = live?.homeTeam?.score;
-					const h = Number.isFinite(liveHome) ? liveHome : g.homeTeam.score;
-					const a = Number.isFinite(liveAway) ? liveAway : g.awayTeam.score;
+					const h = state.homeScore;
+					const a = state.awayScore;
 					homeScore.textContent = h ?? "";
 					visitingScore.textContent = a ?? "";
 					const hNum = Number(h);
@@ -1332,16 +1270,11 @@ function renderTodaysGames() {
 			} else if (isLive) {
 				// LIVE
 				date.classList.add("live");
-				date.innerHTML = getLiveLabel(live, t);
-
-				const liveAway = live?.awayTeam?.score;
-				const liveHome = live?.homeTeam?.score;
+				date.textContent = getLiveLabel(state.current, t);
 
 				if (checkboxShowScores.checked) {
-					const a = Number.isFinite(liveAway) ? liveAway : "—";
-					const h = Number.isFinite(liveHome) ? liveHome : "—";
-					homeScore.textContent = h;
-					visitingScore.textContent = a;
+					homeScore.textContent = state.homeScore ?? "—";
+					visitingScore.textContent = state.awayScore ?? "—";
 				} else {
 					renderTeamMetaLabels(g, homeWL, visitingWL);
 				}
@@ -1363,226 +1296,69 @@ function renderTodaysGames() {
 	});
 
 	if (needsPolling) {
-		startLivePolling();
+		scoreboard.start(currentLeague);
 	} else {
-		stopLivePolling();
+		scoreboard.stop();
 	}
 }
 
-async function fetchLiveOnce() {
-	const poll = livePoll;
-	await fetchData(getScoreboardUrl(), (json) => {
-		if (poll === livePoll && !document.hidden) {
-			updateLive(json);
-		}
-	});
-	// Wait for the response so the next request falls outside the shared cache window.
-	if (poll === livePoll && !document.hidden) {
-		poll.timer = setTimeout(fetchLiveOnce, LIVE_REFRESH_INTERVAL_MS);
+async function startExcitementBackfill(leagueId) {
+	try {
+		await fetchApi(getApiUrl("/backfill-excitement", leagueId), { method: "POST" });
+	} catch (error) {
+		console.warn("Excitement backfill could not be started:", error);
 	}
-}
-
-function startLivePolling() {
-	if (!livePoll && !document.hidden) {
-		console.log("Starting live polling...");
-		livePoll = {};
-		fetchLiveOnce();
-	}
-}
-
-function stopLivePolling() {
-	if (livePoll) {
-		console.log("Stopping live polling");
-		clearTimeout(livePoll.timer);
-		livePoll = null;
-	}
-}
-
-function getGameState(game, live, now = new Date()) {
-	const start = game?.localDate instanceof Date ? game.localDate : new Date(game?.localDate);
-	const startMs = start?.getTime?.() ?? NaN;
-	const hasValidStart = Number.isFinite(startMs);
-	const statusText = (live?.gameStatusText || game?.gameStatusText || "").toUpperCase();
-	const isPostponed = game?.postponedStatus === "Y" ||
-		live?.postponedStatus === "Y" ||
-		statusText === "PPD";
-	const isFinal = game?.gameStatus === 3 || live?.gameStatus === 3;
-	const inLiveWindow = hasValidStart &&
-		!isFinal &&
-		!isPostponed &&
-		now.getTime() >= startMs &&
-		now.getTime() < startMs + GAME_MAX_DURATION_MS;
-	const isLive = !isFinal && !isPostponed && (live?.gameStatus === 2 || inLiveWindow);
-
-	return { isPostponed, isFinal, isLive, inLiveWindow };
-}
-
-function startExcitementBackfill(leagueId = currentLeague) {
-	fetch(getBackfillExcitementUrl(leagueId), { method: "POST" })
-		.then((response) => {
-			if (!response.ok) {
-				throw new Error(`Excitement backfill failed: ${response.status}`);
-			}
-			return response.json();
-		})
-		.then((data) => {
-			console.log("Excitement backfill started:", data);
-		})
-		.catch((error) => {
-			console.warn("Excitement backfill could not be started:", error);
-		});
 }
 
 function formatExcitementRating(score) {
 	return `${(score / 10).toFixed(1)}/10`;
 }
 
-async function fetchCachedExcitementScores(gameIds, leagueId = currentLeague) {
-	const uncachedGameIds = Array.from(new Set(gameIds)).filter((gameId) => {
-		return typeof gameId === "string" && !excitementCache.has(getExcitementCacheKey(leagueId, gameId));
-	});
-
-	if (!uncachedGameIds.length) {
-		return { scores: {}, missing: [] };
+async function hydrateExcitementRatings(ratings, leagueId) {
+	if (!ratings.length) {
+		return;
 	}
-
+	let scores = new Map();
 	try {
-		const response = await fetch(getFetchExcitementUrl(leagueId), {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ gameIds: uncachedGameIds }),
-		});
-
-		if (!response.ok) {
-			throw new Error(`Excitement fetch failed: ${response.status}`);
-		}
-
-		const data = await response.json();
-		const scores = data?.scores && typeof data.scores === "object" ? data.scores : {};
-
-		Object.entries(scores).forEach(([gameId, score]) => {
-			const numericScore = Number(score);
-			if (Number.isFinite(numericScore)) {
-				excitementCache.set(getExcitementCacheKey(leagueId, gameId), numericScore);
-			}
-		});
-
-		const responseMissing = Array.isArray(data?.missing) ? data.missing : [];
-		const missing = Array.from(
-			new Set(responseMissing.concat(
-				uncachedGameIds.filter((gameId) => {
-					return !excitementCache.has(getExcitementCacheKey(leagueId, gameId));
-				}),
-			)),
-		);
-
-		return { scores, missing };
+		scores = await fetchRatings(leagueId, ratings.map(({ gameId }) => gameId));
 	} catch (error) {
 		console.warn("Cached excitement fetch failed; using play-by-play fallback:", error);
-		return { scores: {}, missing: uncachedGameIds };
-	}
-}
-
-function setRatingElement(element, gameId, leagueId, score) {
-	const card = element.closest(".card");
-
-	if (
-		currentLeague !== leagueId ||
-		!element.isConnected ||
-		card?.dataset.gameId !== gameId
-	) {
-		return;
 	}
 
-	element.textContent = formatExcitementRating(score);
-}
-
-function setRatingElementFallback(element, gameId, leagueId) {
-	const card = element.closest(".card");
-
-	if (
-		currentLeague !== leagueId ||
-		!element.isConnected ||
-		card?.dataset.gameId !== gameId
-	) {
-		return;
-	}
-
-	element.textContent = t("final");
-}
-
-async function hydrateExcitementRatings(ratings, leagueId = currentLeague) {
-	const pendingRatings = ratings.filter(({ gameId }) => {
-		return !excitementCache.has(getExcitementCacheKey(leagueId, gameId));
-	});
-
-	if (!pendingRatings.length) {
-		return;
-	}
-
-	const pendingGameIds = pendingRatings.map(({ gameId }) => gameId);
-	const { missing } = await fetchCachedExcitementScores(pendingGameIds, leagueId);
-	const missingGameIds = new Set(missing);
-
-	pendingRatings.forEach(({ gameId, element }) => {
-		const cachedScore = excitementCache.get(getExcitementCacheKey(leagueId, gameId));
-		if (cachedScore != null) {
-			setRatingElement(element, gameId, leagueId, cachedScore);
+	await Promise.all(ratings.map(async (request) => {
+		const { gameId, cacheKey } = request;
+		let score = scores.get(gameId);
+		try {
+			for (let attempt = 0; attempt < 2 && !Number.isFinite(score); attempt++) {
+				if (!canRefresh() || scheduleFromCache || !request.element.isConnected || currentLeague !== leagueId) {
+					break;
+				}
+				const plays = await fetchApi(getApiUrl(`/playbyplay/${gameId}`, leagueId));
+				if (plays.game?.gameId !== gameId) {
+					throw new Error("Unexpected game in play-by-play response");
+				}
+				score = getFinalRating(plays, leagueId);
+				if (score === null && attempt === 0) {
+					request.waiting = true;
+					request.element.textContent = t("final");
+					await new Promise((resolve) => setTimeout(resolve, LIVE_REFRESH_INTERVAL_MS));
+				}
+			}
+		} catch (error) {
+			console.warn("Play-by-play rating unavailable:", error);
+			markRequestFailed();
 		}
-	});
-
-	missingGameIds.forEach((gameId) => {
-		fetchExcitementForGame(gameId, leagueId)
-			.then((score) => {
-				pendingRatings
-					.filter((rating) => rating.gameId === gameId)
-					.forEach(({ element }) => {
-						setRatingElement(element, gameId, leagueId, score);
-					});
-			})
-			.catch(() => {
-				pendingRatings
-					.filter((rating) => rating.gameId === gameId)
-					.forEach(({ element }) => {
-						setRatingElementFallback(element, gameId, leagueId);
-					});
-			});
-	});
-}
-
-function fetchExcitementForGame(gameId, leagueId = currentLeague) {
-	const cacheKey = getExcitementCacheKey(leagueId, gameId);
-
-	if (excitementCache.has(cacheKey)) {
-		return Promise.resolve(excitementCache.get(cacheKey));
-	}
-
-	const url = getPlayByPlayUrl(gameId, leagueId);
-
-	return new Promise((resolve, reject) => {
-		fetchData(
-			url,
-			(pbpJson) => {
-				try {
-					const score = computeGameExcitement(pbpJson, leagueId);
-					excitementCache.set(cacheKey, score);
-					resolve(score);
-				} catch (err) {
-					reject(err);
-				}
-			},
-		)
-			.then((loaded) => {
-				if (!loaded) {
-					reject(new Error("Play-by-play excitement fetch failed"));
-				}
-			})
-			.catch(reject);
-	});
-}
-
-function getScheduleGames() {
-	return schedule?.leagueSchedule?.gameDates?.flatMap((date) => date.games || []) || [];
+		if (pendingRatings.get(cacheKey) !== request) {
+			return;
+		}
+		pendingRatings.delete(cacheKey);
+		if (Number.isFinite(score)) {
+			excitementCache.set(cacheKey, score);
+		}
+		if (request.element.isConnected && currentLeague === leagueId) {
+			request.element.textContent = Number.isFinite(score) ? formatExcitementRating(score) : t("final");
+		}
+	}));
 }
 
 /* --------------------------------------------------------------------------------------------------
@@ -1602,7 +1378,7 @@ function updateBroadcasterSummary() {
 function updateBroadcasterPicker() {
 	const providers = Array.from(
 		new Set(
-			getScheduleGames().flatMap((game) => {
+			scheduleGames.flatMap((game) => {
 				return getBroadcastLabels(game, currentBroadcastRegion, currentLanguage);
 			}),
 		),
@@ -1648,8 +1424,8 @@ function getTeamsForPicker() {
 	eastData.forEach(addTeam);
 	westData.forEach(addTeam);
 
-	if (!teams.size && schedule?.leagueSchedule?.gameDates) {
-		getScheduleGames().forEach((game) => {
+	if (!teams.size && scheduleGames.length) {
+		scheduleGames.forEach((game) => {
 			addTeam(game.awayTeam);
 			addTeam(game.homeTeam);
 		});
@@ -1755,8 +1531,8 @@ function renderMoreGames() {
 		const broadcastLabelEl = clone.querySelector(".broadcast-label");
 		const label = (g.gameLabel || "").trim();
 		const subLabel = (g.gameSubLabel || "").trim();
-		const live = liveById.get(g.gameId);
-		const { isPostponed, isFinal, isLive } = getGameState(g, live);
+		const state = getScheduleGameState(g);
+		const { isPostponed, isFinal, isLive } = state;
 
 		const matchupColors = getMatchupColors(g.awayTeam.teamTricode, g.homeTeam.teamTricode, currentLeague);
 
@@ -1777,7 +1553,7 @@ function renderMoreGames() {
 		card.href = getGamePageUrl(g.gameId, currentLeague, currentMode);
 		if (isLive) {
 			date.classList.add("live");
-			date.innerHTML = getLiveLabel(live, t);
+			date.textContent = getLiveLabel(state.current, t);
 		} else {
 			date.classList.remove("live");
 			date.textContent = isPostponed ? "PPD" : t("scheduledTime", { time: g.time });
@@ -1786,10 +1562,8 @@ function renderMoreGames() {
 		broadcastLabelEl.textContent = getBroadcastLabels(g, currentBroadcastRegion, currentLanguage).join(" · ");
 
 		if (isFinal) {
-			const liveAway = live?.awayTeam?.score;
-			const liveHome = live?.homeTeam?.score;
-			const h = Number.isFinite(liveHome) ? liveHome : g.homeTeam.score;
-			const a = Number.isFinite(liveAway) ? liveAway : g.awayTeam.score;
+			const h = state.homeScore;
+			const a = state.awayScore;
 			homeScore.textContent = h ?? "";
 			visitingScore.textContent = a ?? "";
 			const hNum = Number(h);
@@ -1799,10 +1573,8 @@ function renderMoreGames() {
 				visitingScore.classList.toggle("lower", aNum < hNum);
 			}
 		} else if (isLive) {
-			const liveAway = live?.awayTeam?.score;
-			const liveHome = live?.homeTeam?.score;
-			homeScore.textContent = Number.isFinite(liveHome) ? liveHome : "—";
-			visitingScore.textContent = Number.isFinite(liveAway) ? liveAway : "—";
+			homeScore.textContent = state.homeScore ?? "—";
+			visitingScore.textContent = state.awayScore ?? "—";
 		} else {
 			homeWL.textContent = `${g.homeTeam.wins}-${g.homeTeam.losses}`;
 			visitingWL.textContent = `${g.awayTeam.wins}-${g.awayTeam.losses}`;
@@ -1871,7 +1643,7 @@ function renderTopExcitementCard(item) {
 	const visitingTeam = clone.querySelector(".visiting-team");
 	const homeScore = Number(item.homeScore);
 	const visitingScore = Number(item.awayScore);
-	const scheduleGame = getScheduleGames().find((game) => game.gameId === item.gameId);
+	const scheduleGame = scheduleGames.find((game) => game.gameId === item.gameId);
 	const matchupColors = getMatchupColors(item.awayTeam?.teamTricode, item.homeTeam?.teamTricode, currentLeague);
 
 	clone.querySelector(".rating").textContent = formatExcitementRating(Number(item.excitement));
@@ -1938,14 +1710,12 @@ async function loadTopExcitementGames(leagueId = currentLeague) {
 		return;
 	}
 
+	if (!canRefresh() || scheduleFromCache) {
+		return;
+	}
+
 	try {
-		const response = await fetch(getTopExcitementUrl(leagueId));
-
-		if (!response.ok) {
-			throw new Error(`Top excitement fetch failed: ${response.status}`);
-		}
-
-		const data = await response.json();
+		const data = await fetchApi(getApiUrl("/top-excitement", leagueId, { limit: 10 }));
 		const items = Array.isArray(data?.items) ? data.items : [];
 
 		if (!items.length) {
@@ -2150,11 +1920,14 @@ function renderStandings() {
 DATA HANDLERS
 ---------------------------------------------------------------------------------------------------*/
 
-function handleScheduleData(json) {
+function handleScheduleData(json, fromCache = true) {
 	const scheduleSeason = getScheduleSeason(json);
-	const validGames = getValidScheduleGames(json);
+	const items = getScheduleGames(json);
+	const hasDatedGame = items.some((item) =>
+		typeof item?.gameId === "string" && item.gameId.length > 0 && Number.isFinite(Date.parse(item.gameDateTimeUTC))
+	);
 
-	if (scheduleSeason && validGames.length > 0) {
+	if (scheduleSeason && hasDatedGame) {
 		const seasonChanged = activeSeason && activeSeason !== scheduleSeason;
 		if (seasonChanged) {
 			console.log("Active season changed", activeSeason, scheduleSeason);
@@ -2162,7 +1935,8 @@ function handleScheduleData(json) {
 		}
 
 		activeSeason = scheduleSeason;
-		schedule = json;
+		scheduleGames = items;
+		scheduleFromCache = fromCache || !navigator.onLine;
 
 		games = {
 			today: [],
@@ -2260,15 +2034,14 @@ function shouldRerender() {
 		if (!card) return false;
 		const dateEl = card.querySelector(".date");
 
-		const live = liveById.get(g.gameId);
-		const { isLive } = getGameState(g, live, now);
+		const { isLive } = getScheduleGameState(g, now);
 		const isLiveClass = dateEl.classList.contains("live");
 
 		// Rerender if we need to toggle the "live" state
 		return isLive !== isLiveClass;
 	});
 
-	if (gameTimeWindowChanged || shouldPollLiveGames(now) !== Boolean(livePoll)) {
+	if (gameTimeWindowChanged || shouldPollLiveGames(now) !== scoreboard.running) {
 		console.log("Live state changed by time window, rerender required.");
 		return true;
 	}
@@ -2282,7 +2055,7 @@ async function loadData() {
 	loading = true;
 	requestCycleFailed = false;
 	const tags = snapshotTags;
-	const scheduleUrl = getScheduleUrl();
+	const scheduleUrl = getScheduleUrl(currentLeague, currentBroadcastRegion);
 
 	// Switching league or region replaces the map, even if the user quickly switches back.
 	const restore = async (url, apply) => {
@@ -2293,14 +2066,14 @@ async function loadData() {
 	};
 	const refresh = async (url, apply) => {
 		try {
-			const result = await refreshSnapshot(url, tags.get(url), (json) => {
+			const result = await refreshSnapshot(url, tags.get(url), (json, stale) => {
 				if (tags !== snapshotTags) {
 					return false;
 				}
 				if (url !== scheduleUrl && !isCurrentSeasonResponse(json)) {
 					throw new Error("Season changed during refresh");
 				}
-				return apply(json);
+				return apply(json, stale);
 			});
 			if (tags !== snapshotTags) {
 				return;
@@ -2326,16 +2099,29 @@ async function loadData() {
 		if (tags === snapshotTags && activeSeason) {
 			await Promise.all(getRelatedFeeds().map(([url, apply]) => restore(url, apply)));
 		}
-		if (tags !== snapshotTags || document.hidden) {
+		if (tags !== snapshotTags || !canRefresh()) {
+			if (!navigator.onLine) {
+				showRequestWarning();
+			}
 			return;
 		}
 		refreshAt = Infinity;
 		const fresh = await refresh(scheduleUrl, handleScheduleData);
-		if (!fresh || !activeSeason || document.hidden) {
+		if (tags !== snapshotTags) {
+			return;
+		}
+		// A 304 confirms the local copy without calling handleScheduleData again.
+		const fromCache = !fresh || !navigator.onLine;
+		if (scheduleGames.length && scheduleFromCache !== fromCache) {
+			scheduleFromCache = fromCache;
+			rerenderLocalizedUi();
+			loadTopExcitementGames();
+		}
+		if (!fresh || !activeSeason || !canRefresh()) {
 			return;
 		}
 		await Promise.all(getRelatedFeeds().map(([url, apply]) => refresh(url, apply)));
-		if (tags !== snapshotTags || document.hidden) {
+		if (tags !== snapshotTags || !canRefresh()) {
 			return;
 		}
 		if (!requestCycleFailed) {
@@ -2480,20 +2266,22 @@ function init() {
 	});
 
 	document.addEventListener("DOMContentLoaded", loadData);
-	globalThis.addEventListener("online", loadData);
-	document.addEventListener("visibilitychange", () => {
-		if (document.hidden) {
-			stopLivePolling();
-			return;
-		}
+	listenForFeedActivity(() => {
 		if (shouldRerender()) {
 			rerenderLocalizedUi();
 		}
 		loadData();
+	}, () => {
+		scoreboard.stop();
+		if (!navigator.onLine && scheduleGames.length) {
+			scheduleFromCache = true;
+			showRequestWarning();
+			rerenderLocalizedUi();
+		}
 	});
 
 	setInterval(() => {
-		if (document.hidden) {
+		if (!canRefresh()) {
 			return;
 		}
 		if (shouldRerender()) {

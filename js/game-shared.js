@@ -1,9 +1,12 @@
+import { computeGameExcitement } from "./excitement.js";
+
 export const API_BASE_URL = "https://nba-spielplan.tehes.workers.dev";
 export const MODE_STORAGE_KEY = "nba-spielplan_mode";
 export const LEAGUE_STORAGE_KEY = "nba-spielplan_league";
 export const SCHEDULE_CACHE_VERSION = "4";
 export const STANDINGS_CACHE_VERSION = "4";
 export const LIVE_REFRESH_INTERVAL_MS = 10_000;
+const GAME_MAX_DURATION_MS = 195 * 60_000;
 export const MODES = {
 	de: {
 		language: "de",
@@ -23,7 +26,6 @@ export const LEAGUES = {
 	nba: {
 		id: "nba",
 		label: "NBA",
-		query: "",
 		storagePrefix: "nba",
 		logoPath: "img/NBA",
 		colorPrefix: "",
@@ -37,7 +39,6 @@ export const LEAGUES = {
 	wnba: {
 		id: "wnba",
 		label: "WNBA",
-		query: "?league=wnba",
 		storagePrefix: "wnba",
 		logoPath: "img/WNBA",
 		colorPrefix: "wnba-",
@@ -262,6 +263,153 @@ export const messages = {
 	},
 };
 
+export function getApiUrl(path, leagueId, params = {}) {
+	const url = new URL(path, API_BASE_URL);
+	// Preserve the existing offline keys, including the explicit league on NBA odds.
+	if (leagueId !== "nba" || path === "/odds") {
+		url.searchParams.set("league", leagueId);
+	}
+	for (const [name, value] of Object.entries(params)) {
+		if (value !== null && value !== undefined) {
+			url.searchParams.set(name, value);
+		}
+	}
+	return url.href;
+}
+
+export function getScheduleUrl(leagueId, region) {
+	return getApiUrl("/schedule", leagueId, { region, scheduleVersion: SCHEDULE_CACHE_VERSION });
+}
+
+export function getScheduleGames(data) {
+	const dates = data?.leagueSchedule?.gameDates;
+	if (!Array.isArray(dates)) {
+		throw new Error("Invalid schedule response");
+	}
+	return dates.flatMap((date) => date.games ?? []);
+}
+
+export async function fetchApi(url, options = {}) {
+	const response = await fetch(url, { cache: "no-store", ...options });
+	if (!response.ok) {
+		throw new Error(`${url}: HTTP ${response.status}`);
+	}
+	return response.json();
+}
+
+export async function fetchRatings(leagueId, gameIds) {
+	const data = await fetchApi(getApiUrl("/fetch-excitement", leagueId), {
+		method: "POST",
+		headers: { "Content-Type": "application/json" },
+		body: JSON.stringify({ gameIds }),
+	});
+	const scores = new Map();
+	for (const id of gameIds) {
+		const score = data.scores?.[id];
+		if (score !== undefined && score !== null && Number.isFinite(Number(score))) {
+			scores.set(id, Number(score));
+		}
+	}
+	return scores;
+}
+
+export function isFinalPlayByPlay(data) {
+	const last = data?.game?.actions?.at(-1);
+	return last?.actionType === "game" && last.subType === "end";
+}
+
+export function getFinalRating(data, leagueId) {
+	return isFinalPlayByPlay(data) ? computeGameExcitement(data, leagueId) : null;
+}
+
+export function getGameState(game, { live, boxscore, now = Date.now(), fromCache = false } = {}) {
+	// A confirmed result wins even if another feed still reports a live game.
+	const sources = [live, boxscore, game];
+	const current = sources.find((source) => source?.gameStatus === 3) ??
+		sources.find((source) => source?.gameStatus === 2) ?? live ?? game;
+	const isFinal = current.gameStatus === 3;
+	const isPostponed = !isFinal &&
+		sources.some((source) => source?.postponedStatus === "Y" || source?.gameStatusText?.toUpperCase() === "PPD");
+	const start = getGameLocalDate(game)?.getTime();
+	const inWindow = now >= start && now < start + GAME_MAX_DURATION_MS;
+	const isLive = !isFinal && !isPostponed && !fromCache && (current.gameStatus === 2 || inWindow);
+	const beforeTipoff = current.gameStatus === 1 && !isPostponed && now < start;
+	const scores = current.gameStatus >= 2 && sources.find((source) =>
+		source?.gameStatus === current.gameStatus &&
+		Number.isFinite(source.homeTeam?.score) && Number.isFinite(source.awayTeam?.score)
+	);
+	return {
+		current,
+		isFinal,
+		isPostponed,
+		isLive,
+		beforeTipoff,
+		homeScore: scores?.homeTeam?.score,
+		awayScore: scores?.awayTeam?.score,
+	};
+}
+
+export function canRefresh() {
+	return !document.hidden && navigator.onLine;
+}
+
+export function listenForFeedActivity(resume, pause) {
+	const update = () => {
+		if (canRefresh()) {
+			resume();
+		} else {
+			pause();
+		}
+	};
+	document.addEventListener("visibilitychange", update);
+	globalThis.addEventListener("online", update);
+	globalThis.addEventListener("offline", update);
+}
+
+export function createScoreboardPoller(onUpdate, onError) {
+	let active = null;
+
+	async function poll(session) {
+		let games;
+		try {
+			const data = await fetchApi(getApiUrl("/scoreboard", session.leagueId));
+			games = new Map(data.scoreboard.games.map((game) => [game.gameId, game]));
+		} catch (error) {
+			console.warn("Live scoreboard refresh failed:", error);
+		}
+		if (active !== session || !canRefresh()) {
+			return;
+		}
+		// Stats and schedule requests have their own lifetimes and must not delay the next score.
+		session.timer = setTimeout(() => poll(session), LIVE_REFRESH_INTERVAL_MS);
+		if (games) {
+			onUpdate(games);
+		} else {
+			onError();
+		}
+	}
+
+	function stop() {
+		clearTimeout(active?.timer);
+		active = null;
+	}
+
+	return {
+		get running() {
+			return active !== null;
+		},
+		start(leagueId) {
+			if (active?.leagueId === leagueId || !canRefresh()) {
+				return;
+			}
+			stop();
+			active = { leagueId };
+			poll(active);
+		},
+		stop,
+	};
+}
+
 // A validator is usable only after its matching body has been applied on this page.
 export async function readSnapshot(url, apply) {
 	if (!("caches" in globalThis)) {
@@ -281,6 +429,18 @@ export async function readSnapshot(url, apply) {
 	return null;
 }
 
+export async function writeSnapshot(url, response) {
+	if (!("caches" in globalThis)) {
+		return;
+	}
+	try {
+		const cache = await caches.open("nba-data-cache");
+		await cache.put(url, response);
+	} catch (error) {
+		console.warn("Snapshot could not be saved:", url, error);
+	}
+}
+
 export async function refreshSnapshot(url, etag, apply) {
 	const headers = etag ? { "If-None-Match": etag } : {};
 	const response = await fetch(url, { cache: "no-store", headers });
@@ -297,14 +457,9 @@ export async function refreshSnapshot(url, etag, apply) {
 		return { etag, refreshAt, stale };
 	}
 	const copy = !stale && "caches" in globalThis ? response.clone() : null;
-	const applied = apply(await response.json());
+	const applied = apply(await response.json(), stale);
 	if (applied !== false && copy) {
-		try {
-			const cache = await caches.open("nba-data-cache");
-			await cache.put(url, copy);
-		} catch (error) {
-			console.warn("Snapshot could not be saved:", url, error);
-		}
+		await writeSnapshot(url, copy);
 	}
 	return { etag: response.headers.get("ETag"), refreshAt, stale };
 }
@@ -412,6 +567,9 @@ export function getLiveLabel(live, t, actions = []) {
 
 	const period = Number(live.period);
 	const clockStr = formatMinutes(live.gameClock);
+	if (!period || !clockStr) {
+		return "LIVE";
+	}
 
 	const isOT = period > 4;
 	const otIndex = period - 4;

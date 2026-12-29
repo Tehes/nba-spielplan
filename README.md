@@ -102,8 +102,8 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Calculates an excitement score (0–100) for finished games from play-by-play closeness, lead
     changes, comebacks, crunch-time moments, offense, and OT bonuses.
   - Shows a labeled 1–10 rating between the hero card and game details once a game is final.
-  - Reads cached ratings from the backend first and falls back to client-side play-by-play
-    calculation for missing games.
+  - Both pages check the backend for a rating first. If one is missing, they calculate it
+    locally only once the play-by-play feed confirms the end of the game.
   - Shows a Top 10 list of the most exciting games once regular-season progress reaches 100%,
     using cached backend ratings.
 
@@ -114,9 +114,9 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     score. Scores are always visible here, independently of the schedule's spoiler preference.
   - Overview, Boxscore, and Play-by-Play use the game rendering module. `#overview`, `#boxscore`,
     and `#playbyplay` can select a tab directly.
-  - Live scores, box scores and play-by-play refresh every 10 seconds while the page is visible.
-    Scheduled games check for tip-off.
-    Game details share the schedule's offline copy and refresh timing. Finished games stop polling.
+  - Both pages check the scoreboard every 10 seconds from tip-off while visible and online.
+    Slow box score or play-by-play requests leave the score and clock free to update.
+    A confirmed result stops live polling and triggers a refresh of the shared offline schedule.
   - Before scheduled NBA tip-off, Overview shows estimated win probabilities when FanDuel odds are
     available. Team-colored bars and rounded percentages add up to 100%. Odds refresh at most every
     five minutes while the page is visible, using the endpoint's 60-second HTTP cache.
