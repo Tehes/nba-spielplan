@@ -33,7 +33,7 @@ function profile(url) {
 	return Response.json({ resultSets: [{ name, headers: ["PLAYER_ID"], rowSet: [[1]] }], extra: "kept" });
 }
 
-function scheduleFixture(gameId, season, away, home) {
+function scheduleFixture(gameId, season, away, home, otherGames = []) {
 	const fixture = {
 		gameId,
 		gameStatus: 2,
@@ -46,7 +46,8 @@ function scheduleFixture(gameId, season, away, home) {
 			return profile(url);
 		}
 		if (url.pathname.includes("scheduleLeague")) {
-			return Response.json({ leagueSchedule: { seasonYear: season, gameDates: [{ games: [fixture] }] } });
+			const games = [fixture, ...otherGames];
+			return Response.json({ leagueSchedule: { seasonYear: season, gameDates: [{ games }] } });
 		}
 		if (url.pathname.includes("scoreboard")) {
 			return Response.json({ scoreboard: { games: [{ ...fixture, gameStatus: 3 }] } });
@@ -55,9 +56,48 @@ function scheduleFixture(gameId, season, away, home) {
 			return Response.json({ game: { ...fixture, gameStatus: 3 } });
 		}
 		const actions = [{ actionType: "game", subType: "end", period: 4, scoreHome: "100", scoreAway: "98" }];
-		return Response.json({ game: { gameId, actions } });
+		const id = url.pathname.match(/playbyplay_(\d+)\.json$/)[1];
+		return Response.json({ game: { gameId: id, actions } });
 	};
 	return fixture;
+}
+
+function publicationFixture() {
+	const opponent = "1610612748";
+	const otherGames = [];
+	const fixture = scheduleFixture(game, "2026-27", team, opponent, otherGames);
+	const past = new Date(Date.now() - 10 * 24 * hour).toISOString();
+	const next = new Date(Date.now() + 18 * hour).toISOString();
+	const previous = { ...fixture, gameStatus: 3, gameDateTimeUTC: past };
+	otherGames.push(
+		{ ...previous, gameId: "0022600001" },
+		{ ...previous, gameId: "0062600001" },
+		{ ...previous, gameId: "0012600001" },
+		{ ...fixture, gameId: "0022600120", gameStatus: 1, gameDateTimeUTC: next },
+	);
+	const published = { gp: 1, wins: 1, divisionWins: 1 };
+	const serve = env.upstream;
+	env.upstream = (url) => {
+		if (url.pathname.endsWith("/teamplayerdashboard")) {
+			return Response.json({
+				resultSets: [
+					{ name: "TeamOverall", headers: ["TEAM_ID", "GP"], rowSet: [[Number(team), published.gp]] },
+					{ name: "PlayersSeasonTotals", headers: ["PLAYER_ID", "GP"], rowSet: [[1, 1]] },
+				],
+			});
+		}
+		if (url.pathname.endsWith("/leaguestandingsv3")) {
+			const wins = url.searchParams.get("GroupBy") === "div" ? published.divisionWins : published.wins;
+			const headers = ["TeamID", "WINS", "LOSSES", "Conference", "Division"];
+			const rowSet = [
+				[Number(team), wins, 0, "East", "Atlantic"],
+				[Number(opponent), 0, 2, "East", "Southeast"],
+			];
+			return Response.json({ resultSets: [{ name: "Standings", headers, rowSet }] });
+		}
+		return serve(url);
+	};
+	return { fixture, published };
 }
 
 async function withLeague(run, league = "nba") {
@@ -274,7 +314,7 @@ Deno.test("Live finals shorten just the two teams' current phase once, including
 	}));
 
 Deno.test("WNBA schedule-only finals also limit profiles first loaded during the publication delay", () =>
-	withLeague(async ({ state, calls, advance, finish }) => {
+	withLeague(async ({ state, storage, calls, advance, finish }) => {
 		advance(0);
 		const path = "/players/1611661330?league=wnba&season=2026";
 		const playoffs = path + "&seasonType=Playoffs";
@@ -294,6 +334,8 @@ Deno.test("WNBA schedule-only finals also limit profiles first loaded during the
 		assert(calls.length === before, "Wrong season phase expired");
 		await request(playoffs);
 		assert(calls.length === before + 1, "Missing playoff refresh");
+		const [cached] = storage.sql.exec("SELECT expires FROM replayFeeds WHERE seasonType = 'Playoffs'");
+		assert(cached.expires === Date.now() + hour / 2, "Missing TeamOverall should get a short retry");
 		advance(7 * 24 * hour);
 		await request(playoffs);
 		assert(calls.length === before + 2, "Seven-day expiry missing");
@@ -344,6 +386,100 @@ Deno.test("Upgrading a stored schedule only expires profiles for newly completed
 		await state.getSchedule("1");
 		await finish();
 		assert(expires() === Date.now() + hour / 2, "Missed a new final");
+	}));
+
+Deno.test("Late TeamOverall.GP gets a 30-minute retry before returning to seven days", () =>
+	withLeague(async ({ state, storage, advance, finish }) => {
+		advance(0);
+		const { fixture, published } = publicationFixture();
+		await state.getSchedule();
+		await finish();
+		const tag = (await request(players)).headers.get("etag");
+		await state.getGameFeed("scoreboard");
+		fixture.gameStatus = 3;
+		await state.getSchedule();
+		await finish();
+		advance(31 * 60000);
+		const expires = () => storage.sql.exec("SELECT expires FROM replayFeeds WHERE kind = 'players'")[0].expires;
+		const old = await request(players, "GET", { "If-None-Match": tag });
+		assert(old.status === 304 && expires() === Date.now() + hour / 2, "Pinned yesterday's player stats");
+		advance(9 * 60000);
+		published.gp = 2;
+		advance(20 * 60000);
+		const waiting = await request(players);
+		assert(waiting.headers.get("cache-control") === "public, max-age=60", "Browser outlived the retry");
+		advance(60000);
+		const fresh = await request(players, "GET", { "If-None-Match": tag });
+		assert(fresh.status === 200 && (await fresh.json()).resultSets[0].rowSet[0][1] === 2, "Missed updated GP");
+		assert(expires() === Date.now() + 7 * 24 * hour, "Kept retrying current stats");
+	}));
+
+Deno.test("Late conference and division records are rechecked every five minutes on demand", () =>
+	withLeague(async ({ state, advance, finish }) => {
+		advance(0);
+		const { fixture, published } = publicationFixture();
+		fixture.gameStatus = 3;
+		const schedule = await state.getSchedule();
+		await finish();
+		const old = await request("/standings");
+		assert(old.headers.get("X-Refresh-After") === "300", "Pinned yesterday's standings");
+		published.wins = 2;
+		advance(4 * 60000);
+		const waiting = await request("/standings", "GET", { "If-None-Match": old.headers.get("etag") });
+		assert(waiting.status === 304 && waiting.headers.get("X-Refresh-After") === "60", "Early standings retry");
+		advance(60000);
+		const partial = await request("/standings");
+		assert((await partial.json()).east[0].wins === 2, "Conference did not catch up");
+		assert(partial.headers.get("X-Refresh-After") === "300", "Ignored the late division");
+		published.divisionWins = 2;
+		advance(5 * 60000);
+		const fresh = await request("/standings");
+		assert((await fresh.json()).divisions.Atlantic[0].wins === 2, "Division did not catch up");
+		const remaining = (schedule.expires - Date.now()) / 1000;
+		assert(Number(fresh.headers.get("X-Refresh-After")) === remaining, "Wrong standings deadline");
+	}));
+
+Deno.test("A live final shortens cached standings even while both schedules lag", () =>
+	withLeague(async ({ state, advance, finish }) => {
+		advance(0);
+		const { fixture, published } = publicationFixture();
+		await state.getSchedule();
+		await finish();
+		const old = await request("/standings");
+		await state.getGameFeed("scoreboard");
+		await state.getSchedule();
+		await finish();
+		const waiting = await request("/standings", "GET", { "If-None-Match": old.headers.get("etag") });
+		assert(waiting.status === 304 && waiting.headers.get("X-Refresh-After") === "300", "Missed live final");
+		advance(5 * 60000);
+		fixture.gameStatus = 3;
+		published.wins = 2;
+		published.divisionWins = 2;
+		const schedule = await state.getSchedule();
+		await finish();
+		const fresh = await state.getStandings();
+		assert(fresh.payload.east[0].wins === 2 && fresh.expires === schedule.expires, "Double-counted final");
+	}));
+
+Deno.test("Repeated finals do not extend the two-hour publication window", () =>
+	withLeague(async ({ state, storage, advance, finish }) => {
+		advance(0);
+		const { fixture } = publicationFixture();
+		fixture.gameStatus = 3;
+		await state.getSchedule();
+		await finish();
+		advance(119 * 60000);
+		const schedule = await state.getSchedule("1");
+		await finish();
+		const stats = await request(players);
+		assert(stats.headers.get("cache-control") === "public, max-age=60", "Player retry exceeded window");
+		const standings = await request("/standings");
+		assert(standings.headers.get("X-Refresh-After") === "60", "Standings retry exceeded window");
+		advance(60000);
+		await request(players);
+		const expires = storage.sql.exec("SELECT expires FROM replayFeeds WHERE kind = 'players'")[0].expires;
+		assert(expires === Date.now() + 7 * 24 * hour, "Endless player retries");
+		assert((await state.getStandings()).expires === schedule.expires, "Endless standings retries");
 	}));
 
 Deno.test("A preview cannot pin provisional jerseys for the final replay", () =>

@@ -1,6 +1,6 @@
 // Deno-only bindings for the Worker and the private feed service.
 export const env = {};
-export default "{}";
+export default JSON.stringify({ nba: { BOS: { id: 1610612738 }, MIA: { id: 1610612748 } } });
 
 export class DurableObject {
 	constructor(ctx) {

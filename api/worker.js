@@ -1,5 +1,5 @@
 import { DurableObject, env } from "cloudflare:workers";
-import { computeGameExcitement, EXCITEMENT_VERSION } from "../js/excitement.js";
+import { computeGameExcitement, EXCITEMENT_VERSION, isFinalPlayByPlay } from "../js/excitement.js";
 import teamsJson from "../data/teams.json";
 
 // === Constants ===
@@ -75,6 +75,9 @@ const DAY_MS = 24 * HOUR_MS;
 const PLAYER_TTL_MS = 7 * DAY_MS;
 const PLAYER_REFRESH_DELAY_MS = 30 * 60 * 1000;
 const PLAYER_HTTP_TTL_SECONDS = 15 * 60;
+const STANDINGS_RETRY_MS = 5 * 60 * 1000;
+const PUBLICATION_WINDOW_MS = 2 * HOUR_MS;
+const GAME_PHASES = { 1: "Pre Season", 2: "Regular Season", 4: "Playoffs" };
 
 const teams = JSON.parse(teamsJson);
 
@@ -96,6 +99,29 @@ function getPreviousSeason(season) {
 	return String(startYear - 1);
 }
 
+function countTeamGame(gamesPlayed, gameId, teamIds) {
+	// Cup finals and play-in games can trigger a refresh but do not count toward regular-season GP.
+	const phase = GAME_PHASES[gameId[2]];
+	if (!phase || !gamesPlayed) {
+		return;
+	}
+	for (const id of teamIds) {
+		const key = `${id}:${phase}`;
+		gamesPlayed[key] = (gamesPlayed[key] ?? 0) + 1;
+	}
+}
+
+function getPublicationRetry(timing, key, played, now, interval) {
+	const expected = timing.gamesPlayed?.[key];
+	if (!expected || played >= expected || !timing.playerRefresh[key]) {
+		return Infinity;
+	}
+	// Both feeds share the first observation of the final, even across restarts and schedule regions.
+	const observed = timing.playerRefresh[key] - PLAYER_REFRESH_DELAY_MS;
+	const deadline = observed + PUBLICATION_WINDOW_MS;
+	return now < deadline ? Math.min(now + interval, deadline) : Infinity;
+}
+
 function getSeasonContext(scheduleJson) {
 	const dates = scheduleJson?.leagueSchedule?.gameDates ?? [];
 	const now = Date.now();
@@ -103,6 +129,7 @@ function getSeasonContext(scheduleJson) {
 	const openIds = [];
 	const openGames = {};
 	const recentFinals = [];
+	const gamesPlayed = {};
 	let hasGames = false;
 	let finals = 0;
 	for (const date of dates) {
@@ -114,6 +141,7 @@ function getSeasonContext(scheduleJson) {
 			hasGames = true;
 			if (game.gameStatus === 3) {
 				finals++;
+				countTeamGame(gamesPlayed, game.gameId, [game.awayTeam?.teamId, game.homeTeam?.teamId]);
 				if (start > now - PLAYER_TTL_MS) {
 					recentFinals.push(game);
 				}
@@ -138,7 +166,7 @@ function getSeasonContext(scheduleJson) {
 		? end
 		: now + FINAL_RETRY_MS;
 	const candidateSeason = getScheduleSeason(scheduleJson);
-	return { candidateSeason, hasGames, expires, finals, openIds, openGames, recentFinals };
+	return { candidateSeason, hasGames, expires, finals, openIds, openGames, recentFinals, gamesPlayed };
 }
 
 // The feed service is private. All callers use the same instance, including background batches.
@@ -212,13 +240,10 @@ function withCors(origin, headers = {}) {
 	return { ...corsHeaders, ...headers };
 }
 
-function respondWithCors(data, origin, cacheMaxAge = 0) {
+function respondWithCors(data, origin) {
 	const headers = withCors(origin, {
 		"content-type": "application/json; charset=utf-8",
 	});
-	if (cacheMaxAge > 0) {
-		headers["Cache-Control"] = `public, max-age=${cacheMaxAge}, stale-while-revalidate=300`;
-	}
 	return new Response(JSON.stringify(data), { status: 200, headers });
 }
 
@@ -257,12 +282,6 @@ function compressFeed(body) {
 function decompressFeed(body) {
 	const stream = new Response(body).body.pipeThrough(new DecompressionStream("gzip"));
 	return new Response(stream);
-}
-
-function isFinalPlayByPlay(game) {
-	// A period end alone can still lead to overtime.
-	const last = game.actions?.at(-1);
-	return last?.actionType === "game" && last.subType === "end";
 }
 
 async function getFeedTag(body) {
@@ -748,6 +767,7 @@ export class LeagueState extends DurableObject {
 				openGames,
 				pending,
 				regionCode,
+				gamesPlayed: context.gamesPlayed,
 				playerFinals: {},
 				playerRefresh: {},
 			};
@@ -768,6 +788,7 @@ export class LeagueState extends DurableObject {
 				this.#recordPlayerFinal(timing, game.gameId, [game.awayTeam?.teamId, game.homeTeam?.teamId]);
 			}
 			for (const id of pending) {
+				countTeamGame(timing.gamesPlayed, id, openGames[id]);
 				this.#recordPlayerFinal(timing, id, openGames[id]);
 			}
 			kv.put("timing", timing);
@@ -793,16 +814,25 @@ export class LeagueState extends DurableObject {
 		if (!timing) {
 			return;
 		}
-		const added = gameIds.filter((id) => timing.openIds.includes(id) && !timing.pending.includes(id));
+		const added = [...new Set(gameIds)].filter((id) => timing.openIds.includes(id) && !timing.pending.includes(id));
 		if (added.length) {
 			for (const id of added) {
 				if (timing.openGames?.[id]) {
+					countTeamGame(timing.gamesPlayed, id, timing.openGames[id]);
 					this.#recordPlayerFinal(timing, id, timing.openGames[id]);
 				}
 			}
 			timing.pending.push(...added);
 			timing.expires = 0;
 			kv.put("timing", timing);
+			// Until the schedule catches up, the final count alone would still validate the old standings.
+			if (added.some((id) => GAME_PHASES[id[2]] === "Regular Season")) {
+				const standings = kv.get("standings");
+				const retryAt = Date.now() + STANDINGS_RETRY_MS;
+				if (standings?.expires > retryAt) {
+					kv.put("standings", { ...standings, expires: retryAt });
+				}
+			}
 		}
 	}
 
@@ -814,7 +844,7 @@ export class LeagueState extends DurableObject {
 		const now = Date.now();
 		timing.playerFinals[gameId] = now;
 		// The third digit identifies the phase in both leagues. Cup and play-in use regular season profiles.
-		const seasonType = gameId[2] === "1" ? "Pre Season" : gameId[2] === "4" ? "Playoffs" : "Regular Season";
+		const seasonType = GAME_PHASES[gameId[2]] ?? "Regular Season";
 		const refreshAt = now + PLAYER_REFRESH_DELAY_MS;
 		for (const id of teamIds) {
 			timing.playerRefresh[`${id}:${seasonType}`] = refreshAt;
@@ -831,8 +861,8 @@ export class LeagueState extends DurableObject {
 		);
 	}
 
-	#nextCheck() {
-		const expires = this.ctx.storage.kv.get("timing")?.expires;
+	#nextCheck(timing = this.ctx.storage.kv.get("timing")) {
+		const expires = timing?.expires;
 		return expires > Date.now() ? expires : Date.now() + GAP_REFRESH_MS;
 	}
 
@@ -921,6 +951,7 @@ export class LeagueState extends DurableObject {
 		let body;
 		let contentType;
 		let ttl;
+		let played;
 		if (uniforms) {
 			const data = await readUniforms(response, id, this.league.id);
 			body = data ? JSON.stringify(data) : null;
@@ -945,6 +976,10 @@ export class LeagueState extends DurableObject {
 			if (!Array.isArray(rows?.headers) || !Array.isArray(rows.rowSet)) {
 				return { status: 200, contentType, body };
 			}
+			if (kind === "players") {
+				const overall = data.resultSets.find((set) => set.name === "TeamOverall");
+				played = overall?.rowSet?.[0]?.[overall.headers?.indexOf("GP")] ?? 0;
+			}
 			ttl = historic ? 90 * DAY_MS : kind === "players" ? PLAYER_TTL_MS : DAY_MS;
 		}
 
@@ -955,9 +990,13 @@ export class LeagueState extends DurableObject {
 		if (kind === "players") {
 			// A cold or in-flight fetch during the publication delay must also expire at its end.
 			const timing = this.ctx.storage.kv.get("timing");
-			const refreshAt = timing?.playerRefresh?.[`${id}:${seasonType}`];
-			if (timing?.season === season && refreshAt > started) {
-				expires = Math.min(expires, refreshAt);
+			if (timing?.season === season) {
+				const key = `${id}:${seasonType}`;
+				const refreshAt = timing.playerRefresh[key];
+				const check = refreshAt > started
+					? refreshAt
+					: getPublicationRetry(timing, key, played, now, PLAYER_REFRESH_DELAY_MS);
+				expires = Math.min(expires, check);
 			}
 		}
 		const feed = { status: body === null ? 204 : 200, body, contentType, etag, expires };
@@ -988,7 +1027,18 @@ export class LeagueState extends DurableObject {
 				const divisionsData = await fetchUpstream(getOfficialStandingsUrl(season, league, "div"));
 				payload.divisions = buildDivisionsFromOfficialData(divisionsData, teamTricodeById);
 			}
-			return { season, expires: this.#nextCheck(), payload };
+			const timing = this.ctx.storage.kv.get("timing");
+			let expires = this.#nextCheck(timing);
+			if (timing?.season === season) {
+				const now = Date.now();
+				const divisions = Object.values(payload.divisions ?? {}).flat();
+				for (const team of [...payload.east, ...payload.west, ...divisions]) {
+					const key = `${team.teamId}:Regular Season`;
+					const retry = getPublicationRetry(timing, key, team.wins + team.losses, now, STANDINGS_RETRY_MS);
+					expires = Math.min(expires, retry);
+				}
+			}
+			return { season, expires, payload };
 		});
 	}
 
@@ -1442,7 +1492,7 @@ function createStandingsTeam(row, headerIndex, teamTricode) {
 	};
 }
 
-function buildStandingsFromOfficialData(standingsJson, season, teamTricodeById) {
+function getStandingsRows(standingsJson) {
 	const resultSet = standingsJson?.resultSets?.find((set) => set?.name === "Standings");
 	const headers = resultSet?.headers ?? [];
 	const rows = resultSet?.rowSet ?? [];
@@ -1451,7 +1501,11 @@ function buildStandingsFromOfficialData(standingsJson, season, teamTricodeById) 
 		throw new Error("Official standings response is missing standings rows");
 	}
 
-	const headerIndex = new Map(headers.map((header, index) => [header, index]));
+	return { rows, headerIndex: new Map(headers.map((header, index) => [header, index])) };
+}
+
+function buildStandingsFromOfficialData(standingsJson, season, teamTricodeById) {
+	const { rows, headerIndex } = getStandingsRows(standingsJson);
 	const east = [];
 	const west = [];
 
@@ -1477,15 +1531,7 @@ function buildStandingsFromOfficialData(standingsJson, season, teamTricodeById) 
 }
 
 function buildDivisionsFromOfficialData(standingsJson, teamTricodeById) {
-	const resultSet = standingsJson?.resultSets?.find((set) => set?.name === "Standings");
-	const headers = resultSet?.headers ?? [];
-	const rows = resultSet?.rowSet ?? [];
-
-	if (!Array.isArray(headers) || !Array.isArray(rows) || rows.length === 0) {
-		throw new Error("Official division standings response is missing standings rows");
-	}
-
-	const headerIndex = new Map(headers.map((header, index) => [header, index]));
+	const { rows, headerIndex } = getStandingsRows(standingsJson);
 	const divisions = {};
 
 	for (const row of rows) {

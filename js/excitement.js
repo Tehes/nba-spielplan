@@ -1,7 +1,7 @@
 // Increment when the scoring formula or league profiles change.
 export const EXCITEMENT_VERSION = 1;
 
-export const EXCITEMENT_RATING_PROFILES = {
+const EXCITEMENT_RATING_PROFILES = {
 	nba: {
 		closeMargin: 5,
 		blowoutMargin: 20,
@@ -42,11 +42,21 @@ export const EXCITEMENT_RATING_PROFILES = {
 	},
 };
 
-function parseClockToSeconds(isoDuration) {
-	if (!isoDuration || typeof isoDuration !== "string") return NaN;
+export function isFinalPlayByPlay(game) {
+	// A period end alone can still lead to overtime.
+	const last = game?.actions?.at(-1);
+	return last?.actionType === "game" && last.subType === "end";
+}
+
+export function parseClockToSeconds(isoDuration) {
+	if (!isoDuration || typeof isoDuration !== "string") {
+		return NaN;
+	}
 
 	const match = isoDuration.match(/PT(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?/);
-	if (!match) return NaN;
+	if (!match) {
+		return NaN;
+	}
 
 	const minutes = match[1] ? parseInt(match[1], 10) : 0;
 	const secondsFloat = match[2] ? parseFloat(match[2]) : 0;

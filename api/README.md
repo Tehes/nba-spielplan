@@ -14,8 +14,6 @@ The container can stop after 90 seconds of inactivity.
 
 The Worker normalizes standings and odds, handles missing brackets and
 bundles [team data](../data/teams.json) and the [rating module](../js/excitement.js).
-The [legacy Deno Deploy entry point](main.js) remains available for clients
-using the old URL. The Worker has no dependency on that deployment.
 
 ## Shared feed cache
 
@@ -29,6 +27,15 @@ expired data can start the container. There are no scheduled container starts.
 | No known game in the next three days | After 30 minutes, so newly scheduled playoff games can appear |
 | Schedule still missing a reported final or past the game window | After one minute |
 | Standings and brackets | At the schedule deadline or when the schedule's final count changes, including unpublished brackets (403, 404 or empty series) |
+| Standings missing a regular-season result | After at most five minutes while the publication window is open |
+
+For two hours after first observing a final, the Worker checks that published
+records include the completed games for each team. A live regular-season final
+shortens the deadline of cached standings even if the schedule still lists the
+game as open. The Worker counts that game once. If wins plus losses trail the
+regular-season count in either the conference or NBA division data, the next
+check is due within five minutes. Earlier schedule deadlines still apply.
+The usual schedule deadline resumes when the records catch up or the window ends.
 
 NBA and WNBA have separate stores. The schedule has one entry for Germany
 (also used by `region=none`) and one for the US. Ratings backfill reuses the
@@ -147,8 +154,16 @@ Repeated reports across feeds and regions do not restart the wait. Profiles
 first fetched during that window or still loading at the final share the
 same deadline. An earlier expiry still applies.
 
+After that first wait, the Worker compares `TeamOverall.GP` with the team's
+completed games in the requested season phase. If the count is missing or
+behind, the next request can refresh the data after another 30 minutes or
+at the end of the same two-hour publication window, whichever comes first.
+The normal seven-day limit resumes once the count catches up or the window ends.
+The retries for both standings and player statistics run only on demand.
+
 Preseason and playoff results affect their respective profiles. Regular
-season, Cup and play-in games use the regular season profile. A final
+season, Cup and play-in games use the regular season profile. Cup finals
+and play-in games do not increase the regular-season game count. A final
 leaves rosters, other phases, other teams and past seasons untouched.
 The Worker retains recent game IDs and team deadlines across restarts.
 Marking a final only updates local storage and never starts the container.
@@ -251,7 +266,7 @@ local files, including uncommitted changes.
 ## Verification
 
 Run the offline replay tests with Deno and the system SQLite CLI. The test
-import map substitutes the Cloudflare bindings, unused team data and impit.
+import map substitutes the Cloudflare bindings, team data and impit.
 The tests exercise the Worker and container handlers with temporary databases.
 
 ```sh
