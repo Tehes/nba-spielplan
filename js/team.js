@@ -24,6 +24,7 @@ import { createGameCard, updateCardTeams } from "./game-card.js";
 import { getJerseyNumberColor, getTeamColorValue } from "./game-colors.js";
 import { loadTeamRoster, renderRosters } from "./roster.js";
 import { setTeamLogo } from "./team-logos.js";
+import { getRankHistory, getResultsByDay } from "./team-history.js";
 import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
 import { initServiceWorker } from "./service-worker-manager.js";
 
@@ -40,6 +41,11 @@ let season;
 let team;
 let standing;
 let rank;
+let rankGroup;
+let rankedTeams;
+let resultsByDay;
+let rankHistory = [];
+let rankDate;
 let games = [];
 let renderedLeaders;
 let renderedRoster;
@@ -65,6 +71,10 @@ const overview = document.querySelector("#overview-panel");
 const record = document.querySelector("#team-record");
 const recordValues = record.querySelectorAll("dd");
 const formLabel = record.querySelector("#form-label");
+const rankSection = document.querySelector("#rank-history");
+const plot = rankSection.querySelector(".plot");
+const rankDay = rankSection.querySelector("#rank-day");
+const rankOutput = rankSection.querySelector("output");
 const nextGame = document.querySelector("#next-game");
 const recentGames = document.querySelector("#recent-games");
 const leaders = document.querySelector("#leaders");
@@ -113,6 +123,8 @@ function applySchedule(data) {
 	if (!hasPlayoffs) {
 		phasePicker.value = regularSeason;
 	}
+	resultsByDay = getResultsByDay(schedule.games, LEAGUES[leagueId].regularSeasonPrefix);
+	renderRankHistory();
 }
 
 function applyStandings(data) {
@@ -124,10 +136,12 @@ function applyStandings(data) {
 	const index = conference.findIndex((row) => row.teamTricode === code);
 	standing = conference[index];
 	if (standing) {
-		rank = leagueId === "wnba"
-			? `#${standing.playoffRank} WNBA`
-			: `#${index + 1} ${east ? "Eastern" : "Western"} Conference`;
+		const overall = leagueId === "wnba";
+		rank = overall ? standing.playoffRank : index + 1;
+		rankGroup = overall ? "WNBA" : `${east ? "Eastern" : "Western"} Conference`;
+		rankedTeams = overall ? data.east.concat(data.west) : conference;
 	}
+	renderRankHistory();
 }
 
 async function loadFeed(url, apply, force) {
@@ -269,7 +283,9 @@ function renderHeader(items) {
 	setTeamLogo(hero.querySelector(".team-logo"), code, leagueId);
 	hero.querySelector(".team-city").textContent = team.teamCity;
 	hero.querySelector(".team-name").textContent = team.teamName;
-	hero.querySelector("#team-rank").textContent = standing && standing.wins + standing.losses ? rank : t("record");
+	hero.querySelector("#team-rank").textContent = standing && standing.wins + standing.losses
+		? `#${rank} ${rankGroup}`
+		: t("record");
 	hero.querySelector("#game-score").textContent = standing ? `${standing.wins}–${standing.losses}` : "–";
 	hero.querySelector("#team-streak").textContent = standing && standing.wins + standing.losses
 		? `${t("streak")} · ${standing.streak}`
@@ -294,6 +310,70 @@ function renderHeader(items) {
 			recordValues[index].style.setProperty("--win-share", total ? `${100 * won / total}%` : "0%");
 		});
 	}
+}
+
+function showRankDay(index) {
+	const { day, wins, losses, rank, tied } = rankHistory[index];
+	const place = t(tied ? "tiedRank" : "rank", { rank });
+	rankOutput.textContent = `${rankDate.format(day)} · ${place} · ${wins}–${losses}`;
+	plot.style.setProperty("--day", `${100 * index / (rankHistory.length - 1)}%`);
+	plot.style.setProperty("--rank", `${100 * (rank - 1) / (rankedTeams.length - 1)}%`);
+}
+
+function renderRankHistory() {
+	rankHistory = standing ? getRankHistory(resultsByDay, rankedTeams, code, rank) : [];
+	const last = rankHistory.length - 1;
+	rankSection.classList.toggle("hidden", last < 1);
+	if (last < 1) {
+		return;
+	}
+
+	const nba = leagueId === "nba";
+	const count = rankedTeams.length;
+	const cutoff = nba ? 6 : 8;
+	rankSection.querySelector(".summary span").textContent = rankGroup;
+	plot.querySelector("svg").setAttribute("viewBox", `0 1 ${last} ${count - 1}`);
+	plot.querySelector(".play-in").classList.toggle("hidden", !nba);
+	plot.querySelector(".cutoffs").setAttribute("d", `M0 ${cutoff + 0.5}H${last}` + (nba ? `M0 10.5H${last}` : ""));
+	let path = `M0 ${rankHistory[0].rank}`;
+	for (let i = 1; i <= last; i++) {
+		if (rankHistory[i].rank !== rankHistory[i - 1].rank) {
+			path += `H${i}V${rankHistory[i].rank}`;
+		}
+	}
+	plot.querySelector(".trend").setAttribute("d", `${path}H${last}`);
+
+	const scale = plot.querySelector(".scale");
+	scale.replaceChildren();
+	const addLabel = (label, className, position) => {
+		const span = document.createElement("span");
+		span.textContent = label;
+		span.className = className;
+		span.style[className === "date" ? "left" : "top"] = `${100 * position}%`;
+		scale.appendChild(span);
+	};
+	for (const place of nba ? [1, cutoff, 10, count] : [1, cutoff, count]) {
+		addLabel(place, "place", (place - 1) / (count - 1));
+	}
+	addLabel("Playoffs", "zone", (cutoff - 1) / 2 / (count - 1));
+	if (nba) {
+		addLabel("Play-in", "zone", 7.5 / (count - 1));
+	}
+	if (last < 45) {
+		for (const index of new Set([0, Math.round(last / 2), last])) {
+			addLabel(rankDate.format(rankHistory[index].day), "date", index / last);
+		}
+	} else {
+		const month = new Intl.DateTimeFormat(getLocale(), { month: "short", timeZone: "UTC" });
+		rankHistory.forEach(({ day }, index) => {
+			if (new Date(day).getUTCDate() === 1) {
+				addLabel(month.format(day), "date", index / last);
+			}
+		});
+	}
+	rankDay.max = last;
+	rankDay.value = last;
+	showRankDay(last);
 }
 
 function renderGameRow(item, featured = false) {
@@ -539,6 +619,16 @@ function init() {
 		leaders.querySelector("h3").dataset.i18n = "wnbaLeaders";
 	}
 	applyPageMode(mode, modePicker);
+	rankDate = new Intl.DateTimeFormat(getLocale(), { day: "numeric", month: "short", timeZone: "UTC" });
+	rankDay.addEventListener("input", () => showRankDay(rankDay.valueAsNumber));
+	rankDay.addEventListener("pointermove", (event) => {
+		if (event.pointerType === "mouse" && !event.buttons) {
+			const { left, width } = plot.getBoundingClientRect();
+			const position = Math.max(0, Math.min(1, (event.clientX - left) / width));
+			showRankDay(Math.round(position * (rankHistory.length - 1)));
+		}
+	});
+	rankDay.addEventListener("pointerleave", () => showRankDay(rankDay.valueAsNumber));
 	modePicker.addEventListener("change", () => {
 		saveMode(modePicker.value);
 		globalThis.location.replace(

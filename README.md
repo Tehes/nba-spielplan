@@ -95,6 +95,10 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Overview shows home and away records and the regular-season leaders in points, rebounds
     and assists per game. The next game and five recent results appear below the stats.
     During a game, the live score moves to the top, just below the team header.
+  - The standings chart tracks daily NBA conference rank or WNBA league rank. Hover or drag
+    to see the date, rank and record. Past positions use winning percentage from regular-season
+    results, with equal percentages sharing a rank. The latest point uses the official tiebreaker
+    once the standings and schedule agree.
   - The circles show the last ten regular-season results, with the most recent on the right.
     Filled circles mark wins and outlined circles mark losses. Hover over a circle to see the matchup and score.
   - Schedule groups games by month. Expand past results for the full list.

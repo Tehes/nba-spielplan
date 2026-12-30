@@ -107,6 +107,23 @@
 						</div>
 					</dl>
 				</section>
+				<section id="rank-history" class="hidden">
+					<h3><label for="rank-day" data-i18n="rankHistory">Tabellenverlauf</label></h3>
+					<div class="summary">
+						<span class="lower"></span>
+						<output for="rank-day"></output>
+					</div>
+					<div class="plot">
+						<svg preserveAspectRatio="none">
+							<rect class="play-in" width="100%" y="6.5" height="4" />
+							<path class="cutoffs" />
+							<path class="trend" />
+						</svg>
+						<div class="scale lower"></div>
+						<div class="marker"></div>
+						<input type="range" id="rank-day" min="0">
+					</div>
+				</section>
 				<section id="leaders">
 					<h3 data-i18n="teamLeaders">Top-Spieler</h3>
 					<p class="lower"></p>
