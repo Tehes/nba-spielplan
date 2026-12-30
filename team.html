@@ -1,0 +1,243 @@
+<!DOCTYPE HTML>
+<html lang="de">
+
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<meta name="apple-mobile-web-app-capable" content="yes">
+	<meta name="apple-mobile-web-app-title" content="NBA-Spielplan" data-i18n-content="appName">
+	<meta name="apple-mobile-web-app-status-bar-style" content="black">
+	<meta name="theme-color" content="hsl(0, 0%, 95%)" media="(prefers-color-scheme: light)">
+	<meta name="theme-color" content="hsl(0, 0%, 20%)" media="(prefers-color-scheme: dark)">
+
+	<title>Teamübersicht – NBA &amp; WNBA | NBA-Spielplan</title>
+
+	<!-- SEO -->
+	<meta name="description"
+		content="NBA- und WNBA-Teams mit aktueller Bilanz, Spielplan, Ergebnissen und Roster mit Saisonstatistiken.">
+	<meta name="author" content="Tino Sabetta">
+
+	<!-- Open Graph -->
+	<meta property="og:type" content="website">
+	<meta property="og:title"
+		content="Teamübersicht – NBA &amp; WNBA | NBA-Spielplan">
+	<meta property="og:description"
+		content="NBA- und WNBA-Teams mit aktueller Bilanz, Spielplan, Ergebnissen und Roster mit Saisonstatistiken.">
+	<meta name="twitter:card" content="summary_large_image">
+	<meta property="og:image" content="https://nba-spielplan.de/img/og_image.png">
+
+	<link rel="apple-touch-icon" href="icons/192x192.png" />
+	<link rel="icon" href="icons/favicon.svg" type="image/svg+xml">
+	<link rel="manifest" href="manifest.json" id="app-manifest">
+	<link rel="preconnect" href="https://fonts.googleapis.com">
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+	<link
+		href="https://fonts.googleapis.com/css2?family=Kanit:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap"
+		rel="stylesheet">
+	<link rel="stylesheet" href="css/style.css">
+
+	<script defer src="https://cloud.umami.is/script.js" data-website-id="a22973c9-51e3-4ed8-b6ab-dcb37e1ec9a3"
+		data-domains="tehes.github.io,nba-spielplan.de,www.nba-spielplan.de"></script>
+</head>
+
+<body class="game-page team-page">
+	<main id="game-page">
+		<nav class="game-page-nav">
+			<div class="game-actions">
+				<a id="schedule-link" class="action-link" href="./" data-i18n="allGames">Alle Spiele</a>
+				<button id="game-share" type="button" disabled>
+					<span data-i18n="shareGame">Teilen</span>
+				</button>
+			</div>
+			<select id="mode-picker">
+				<option value="de">🇩🇪 DE</option>
+				<option value="en-us">🇺🇸 EN (US)</option>
+				<option value="en">🌐 EN</option>
+			</select>
+		</nav>
+		<p id="request-warning" class="request-warning hidden" data-i18n="requestWarning">Einige Daten konnten nicht aktualisiert werden. Bitte versuche es später erneut.</p>
+		<section id="game-message" class="hidden">
+			<p id="game-message-text" data-i18n="loading">Lädt…</p>
+			<button id="game-retry" type="button" class="hidden" data-i18n="retry">Erneut versuchen</button>
+		</section>
+		<header id="game-hero" class="is-loading">
+			<p id="game-context" class="skeleton"></p>
+			<div class="team-profile">
+				<div class="hero-team">
+					<span class="hero-logo"><img class="team-logo" width="180" height="180" alt=""></span>
+					<span class="team-city skeleton"></span>
+					<h1 class="team-name skeleton"></h1>
+				</div>
+				<div class="hero-scoreboard">
+					<p id="team-rank" class="skeleton"></p>
+					<strong id="game-score" class="skeleton"></strong>
+					<p id="team-streak"></p>
+					<div id="team-form"></div>
+				</div>
+			</div>
+		</header>
+		<section id="game-details" class="game-details is-loading">
+			<div class="tabs">
+				<button type="button" class="tab is-active" data-target="overview" data-i18n="overview" disabled>Übersicht</button>
+				<button type="button" class="tab" data-target="schedule" data-i18n="backToSchedule" disabled>Spielplan</button>
+				<button type="button" class="tab" data-target="roster" data-i18n="roster" disabled>Roster</button>
+			</div>
+			<div class="details-loading">
+				<span class="skeleton"></span>
+				<span class="skeleton"></span>
+				<span class="skeleton"></span>
+				<span class="skeleton"></span>
+			</div>
+
+			<div id="overview-panel" class="panel is-active">
+				<section id="team-record">
+					<h3 data-i18n="record">Bilanz</h3>
+					<dl>
+						<div>
+							<dt class="lower" data-i18n="home">Heim</dt>
+							<dd></dd>
+						</div>
+						<div>
+							<dt class="lower" data-i18n="away">Gast</dt>
+							<dd></dd>
+						</div>
+						<div>
+							<dt class="lower" id="form-label"></dt>
+							<dd></dd>
+						</div>
+					</dl>
+				</section>
+				<section id="leaders">
+					<h3 data-i18n="teamLeaders">Top-Spieler</h3>
+					<p class="lower"></p>
+					<ul></ul>
+				</section>
+			</div>
+			<div id="schedule-panel" class="panel">
+				<details id="results">
+					<summary></summary>
+					<div class="game-list"></div>
+				</details>
+				<section id="upcoming">
+					<h3 data-i18n="upcoming">Anstehende Spiele</h3>
+					<div class="game-list"></div>
+				</section>
+			</div>
+			<div id="roster-panel" class="panel">
+				<select id="season-type" class="hidden">
+					<option selected>Regular Season</option>
+					<option>Playoffs</option>
+				</select>
+				<div id="teams"></div>
+				<button type="button" id="roster-retry" class="action-link hidden" data-i18n="retry">Erneut versuchen</button>
+			</div>
+		</section>
+		<section id="next-game" class="featured-games hidden">
+			<h3></h3>
+			<div></div>
+		</section>
+		<section id="recent-games" class="hidden">
+			<h3></h3>
+			<div class="game-list"></div>
+		</section>
+	</main>
+	<footer>
+		<p>made by Tehes</p>
+		<p><a href="#top" data-i18n="backToTop">Zurück nach oben</a></p>
+		<div><a href="https://www.threads.net/@tehes83"><img src="svg/threads.svg" width="24" height="24"
+					alt="Threads Logo"></a><a href="https://github.com/tehes"><img src="svg/github.svg" width="24"
+					height="24" alt="Github Logo"></a></div>
+	</footer>
+	<template id="template-leader">
+		<li>
+			<svg class="jersey" viewBox="0 0 42 46">
+				<path fill="var(--team-color)" d="M14 1Q21 11 28 1L36 4Q35 15 41 18L40 43Q21 47 2 43L1 18Q7 15 6 4Z"/>
+				<path fill="var(--team-alternate)" d="M10 2.5L14 1Q21 11 28 1L32 2.5Q21 18 10 2.5Z
+					M1 18Q7 15 6 4L8 3.25Q10 16 1 21ZM41 18Q35 15 36 4L34 3.25Q32 16 41 21ZM2 38Q21 42 40 38V40Q21 44 2 40Z"/>
+				<text x="21" y="33" text-anchor="middle"></text>
+			</svg>
+			<div class="player"><strong></strong>&nbsp;<span class="lower"></span></div>
+			<div class="averages">
+				<span><b></b> PTS</span>
+				<span><b></b> REB</span>
+				<span><b></b> AST</span>
+			</div>
+		</li>
+	</template>
+	<template id="template-roster">
+		<section class="team roster">
+			<h3 class="team-title"></h3>
+			<p class="lower"></p>
+			<div class="players-wrapper">
+				<table class="players-table">
+					<thead>
+						<tr>
+							<th>Name</th>
+							<th>Pos</th>
+							<th data-stat="GP">GP</th>
+							<th data-stat="MIN">MIN</th>
+							<th data-stat="PTS">PTS</th>
+							<th data-stat="REB">REB</th>
+							<th data-stat="AST">AST</th>
+							<th data-stat="STL">STL</th>
+							<th data-stat="BLK">BLK</th>
+							<th data-stat="TOV">TOV</th>
+							<th data-stat="PF">PF</th>
+							<th data-stat="FG_PCT">FG%</th>
+							<th data-stat="FG3_PCT">3P%</th>
+							<th data-stat="FT_PCT">FT%</th>
+							<th data-stat="PLUS_MINUS">+/-</th>
+						</tr>
+					</thead>
+					<tbody></tbody>
+				</table>
+			</div>
+		</section>
+	</template>
+	<template id="template-roster-player">
+		<tr>
+			<td>
+				<div class="player-cell">
+					<span class="player-name"></span>
+					<span class="player-number"></span>
+				</div>
+			</td>
+			<td></td>
+		</tr>
+	</template>
+	<template id="template-today">
+		<a class="card">
+			<div class="date"><time></time><span class="game-status"></span></div>
+			<div class="visiting-team">
+				<img loading="lazy" alt="" class="logo">
+				<span class="name"></span><span class="abbr"></span>
+				<span class="wl"></span><span class="score"></span>
+			</div>
+			<div class="home-team">
+				<img loading="lazy" alt="" class="logo">
+				<span class="name"></span><span class="abbr"></span>
+				<span class="wl"></span><span class="score"></span>
+			</div>
+			<div class="broadcast-label"></div>
+			<div class="game-label"></div>
+		</a>
+	</template>
+	<template id="template-more">
+		<a class="card">
+			<div class="date"><time></time><span class="game-status"></span></div>
+			<div class="visiting-team">
+				<span class="color"></span><span class="name"></span><span class="abbr"></span>
+				<span class="wl"></span><span class="score"></span>
+			</div>
+			<div class="home-team">
+				<span class="color"></span><span class="name"></span><span class="abbr"></span>
+				<span class="wl"></span><span class="score"></span>
+			</div>
+			<div class="broadcast-label"></div>
+			<div class="game-label"></div>
+		</a>
+	</template>
+
+	<script type="module" src="./js/team.js"></script>
+</body>
+</html>

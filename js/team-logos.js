@@ -1,4 +1,4 @@
-import { getTeamColorPairs } from "./game-colors.js";
+import { getTeamColors } from "./game-colors.js";
 import { LEAGUES } from "./game-shared.js";
 
 let teamsPromise;
@@ -16,7 +16,7 @@ async function loadTeams() {
 	}
 }
 
-export async function getTeamLogoSrc(code, leagueId = "nba", backgroundColor) {
+async function getTeamLogoSrc(code, leagueId, backgroundColor) {
 	teamsPromise ??= loadTeams();
 	const teamsByLeague = await teamsPromise;
 	const league = LEAGUES[leagueId];
@@ -24,11 +24,10 @@ export async function getTeamLogoSrc(code, leagueId = "nba", backgroundColor) {
 	if (!variants) {
 		return `${league.logoPath}/${code}.svg`;
 	}
-	const background = backgroundColor ?? getComputedStyle(document.documentElement)
-		.getPropertyValue(`--${league.colorPrefix}${code}`);
+	const colors = getTeamColors(code, leagueId);
+	const background = backgroundColor?.trim().toUpperCase() ?? colors[0];
 	// Variants are matched to reviewed backgrounds, not an arbitrary lightness cutoff.
-	const colors = getTeamColorPairs(leagueId).find((team) => team.code === code).colors;
-	const variant = Object.values(variants).find((item) => colors[item.background] === background.trim().toUpperCase());
+	const variant = Object.values(variants).find((item) => colors[item.background] === background);
 	return `${league.logoPath}/${variant?.file ?? `${code}.svg`}`;
 }
 

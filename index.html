@@ -95,7 +95,7 @@
 				<span data-i18n="away">Gast</span>
 				<span data-i18n="home">Heim</span>
 			</div>
-			<section id="today">
+			<section id="today" class="featured-games">
 				<div class="card">
 					<div class="date"></div>
 					<div class="visiting-team"></div>
@@ -163,6 +163,7 @@
 					<option value="UTA">Utah Jazz</option>
 					<option value="WAS">Washington Wizards</option>
 				</select>
+				<a id="team-link" class="action-link hidden" data-i18n="teamPage">Zum Team</a>
 				<details id="broadcaster-picker" class="hidden">
 					<summary><span data-i18n="allBroadcasters">Alle Anbieter</span></summary>
 					<div class="broadcaster-options">
@@ -181,7 +182,8 @@
 					</label>
 				</div>
 			</div>
-			<section id="more">
+			<button type="button" class="action-link hidden" id="show-earlier"></button>
+			<section id="more" class="game-list">
 				<div class="card">
 					<div class="date"></div>
 					<div class="visiting-team"></div>
@@ -213,10 +215,14 @@
 					<div class="home-team"></div>
 				</div>
 			</section>
+			<div id="schedule-actions" class="hidden">
+				<button type="button" class="action-link" id="show-more"></button>
+				<button type="button" class="action-link" id="show-season" data-i18n="showSeason">Gesamte Saison anzeigen</button>
+			</div>
 			<h2 id="top-excitement-headline" class="hidden" data-i18n="topExcitementGames">
 				Top 10 spannendste Spiele
 			</h2>
-			<section id="top-excitement" class="hidden"></section>
+			<section id="top-excitement" class="game-list hidden"></section>
 		</main>
 		<aside id="tables">
 			<div id="overall-standings" class="hidden">
@@ -353,7 +359,7 @@
 		</a>
 	</template>
 	<template id="template-matchup">
-		<div class="matchup" data-round="">
+		<div class="matchup">
 			<div class="teamA">
 				<div class="score"></div>
 				<div class="teamname"></div>

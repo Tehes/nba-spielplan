@@ -1,7 +1,7 @@
-import { formatMinutes, getGameLocalDate } from "./game-shared.js";
+import { getTeamColorValue } from "./game-colors.js";
+import { formatMinutes, getGameLocalDate, getLocale, t, translateElements } from "./game-shared.js";
 
-export function createGameRenderer(gameOverlayEl, options) {
-	const { t, getTeamColorValue, getScheduleGames, getLocale } = options;
+export function createGameRenderer(gameOverlayEl, leagueId) {
 	const documentEl = gameOverlayEl.ownerDocument;
 	const periodsEl = gameOverlayEl.querySelector("#periods");
 	const teamStatsEl = gameOverlayEl.querySelector("#team-stats");
@@ -11,11 +11,11 @@ export function createGameRenderer(gameOverlayEl, options) {
 	const checkboxPlayByPlayMadeShots = gameOverlayEl.querySelector("#playbyplay-panel input");
 	const playsEl = gameOverlayEl.querySelector("#playbyplay");
 	const playTemplate = documentEl.getElementById("template-play-by-play");
+	const playerTemplate = documentEl.getElementById("template-boxscore-player");
 	const renderedPlays = new Map();
 	let lastMadeShotsOnly;
 
-	function renderBoxscore(json) {
-		const game = json && json.game;
+	function renderBoxscore(game) {
 		if (!game || game.gameId !== gameOverlayEl.dataset.gameId) {
 			return;
 		}
@@ -31,7 +31,7 @@ export function createGameRenderer(gameOverlayEl, options) {
 		}
 		if (action.teamTricode !== previous?.teamTricode) {
 			if (action.teamTricode) {
-				item.style.setProperty("--team-color", getTeamColorValue(action.teamTricode));
+				item.style.setProperty("--team-color", getTeamColorValue(action.teamTricode, leagueId));
 			} else {
 				item.style.removeProperty("--team-color");
 			}
@@ -138,16 +138,22 @@ export function createGameRenderer(gameOverlayEl, options) {
 		}
 	}
 
-	function renderOverview(game) {
+	function renderOverview(game, averages) {
 		renderBoxscorePeriods(game);
-		renderBoxscoreTeamStats(game);
+		if (game.gameStatus !== 1 || averages) {
+			renderBoxscoreTeamStats(game, averages);
+		}
 	}
 
-	function renderBoxscoreTeamStats(game) {
+	function renderBoxscoreTeamStats(game, averages) {
 		const homeTeam = game?.homeTeam;
 		const awayTeam = game?.awayTeam;
-		const homeStats = game.gameStatus === 1 ? {} : homeTeam?.statistics || {};
-		const awayStats = game.gameStatus === 1 ? {} : awayTeam?.statistics || {};
+		const homeStats = averages ? averages.home : homeTeam?.statistics;
+		const awayStats = averages ? averages.away : awayTeam?.statistics;
+		const decimal = averages && new Intl.NumberFormat(getLocale(), {
+			minimumFractionDigits: 1,
+			maximumFractionDigits: 1,
+		});
 
 		teamStatsEl.querySelectorAll(".bar").forEach((bar) => {
 			bar.style.width = "50%";
@@ -175,10 +181,10 @@ export function createGameRenderer(gameOverlayEl, options) {
 
 			homeBar.style.setProperty("width", `${Math.min(100, Math.max(0, homeShare))}%`);
 			awayBar.style.setProperty("width", `${Math.min(100, Math.max(0, awayShare))}%`);
-			homeBar.style.setProperty("--team-color", getTeamColorValue(homeTeam.teamTricode));
-			awayBar.style.setProperty("--team-color", getTeamColorValue(awayTeam.teamTricode));
-			homeBar.textContent = `${homeValue}`;
-			awayBar.textContent = `${awayValue}`;
+			homeBar.style.setProperty("--team-color", getTeamColorValue(homeTeam.teamTricode, leagueId));
+			awayBar.style.setProperty("--team-color", getTeamColorValue(awayTeam.teamTricode, leagueId));
+			homeBar.textContent = decimal ? decimal.format(homeValue) : homeValue;
+			awayBar.textContent = decimal ? decimal.format(awayValue) : awayValue;
 		});
 	}
 
@@ -224,7 +230,7 @@ export function createGameRenderer(gameOverlayEl, options) {
 			const row = document.createElement("tr");
 			const labelCell = document.createElement("td");
 			labelCell.textContent = team.teamTricode;
-			row.style.setProperty("--team-color", getTeamColorValue(team.teamTricode));
+			row.style.setProperty("--team-color", getTeamColorValue(team.teamTricode, leagueId));
 			row.appendChild(labelCell);
 
 			periods.forEach((p) => {
@@ -250,110 +256,66 @@ export function createGameRenderer(gameOverlayEl, options) {
 		table.appendChild(tbody);
 	}
 
-	function renderRosters(rosters, season, seasonType) {
-		const template = documentEl.getElementById("template-roster");
-		const playerTemplate = documentEl.getElementById("template-roster-player");
-		const decimal = new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-		const phase = seasonType === "Pre Season" ? "Preseason" : seasonType;
-		teamsEl.replaceChildren();
-		rosters.forEach(({ team, players }) => {
-			const section = template.content.firstElementChild.cloneNode(true);
-			section.style.setProperty("--team-color", getTeamColorValue(team.teamTricode));
-			section.querySelector(".team-title").textContent = `${team.teamCity} ${team.teamName}`;
-			teamsEl.appendChild(section);
-
-			const note = section.querySelector("p");
-			if (!players.length) {
-				note.textContent = t("noRoster");
-				section.querySelector(".players-wrapper").remove();
-				return;
-			}
-			const headers = section.querySelectorAll("[data-stat]");
-			const columns = [];
-			if (players.some((player) => player.stats)) {
-				note.textContent = t("rosterStats", { phase, season });
-				headers.forEach((header) => columns.push(header.dataset.stat));
-			} else {
-				note.textContent = t("noPlayerStats");
-				headers.forEach((header) => header.remove());
-			}
-
-			const body = section.querySelector("tbody");
-			for (const player of players) {
-				const row = playerTemplate.content.firstElementChild.cloneNode(true);
-				row.querySelector(".lower").textContent = player.NUM ?? "";
-				row.querySelector(".player-name").textContent = player.PLAYER;
-				row.cells[1].textContent = player.POSITION || "–";
-				for (const column of columns) {
-					const value = player.stats?.[column];
-					const cell = row.insertCell();
-					if (!Number.isFinite(value)) {
-						cell.textContent = "–";
-					} else if (column === "GP") {
-						cell.textContent = value;
-					} else {
-						cell.textContent = decimal.format(column.endsWith("_PCT") ? value * 100 : value);
-					}
-				}
-				body.appendChild(row);
-			}
-		});
-	}
-
 	function renderBoxscoreTeam(team, isLive) {
 		const template = documentEl.querySelector("#template-boxscore");
 		const section = template.content.firstElementChild.cloneNode(true);
-		section.querySelectorAll("[data-i18n]").forEach((element) => {
-			element.textContent = t(element.dataset.i18n);
-		});
-		section.style.setProperty("--team-color", getTeamColorValue(team.teamTricode));
+		translateElements(section);
+		section.style.setProperty("--team-color", getTeamColorValue(team.teamTricode, leagueId));
 
 		const teamName = section.querySelector(".team-name");
 
 		teamName.textContent = `${team.teamCity} ${team.teamName}`;
 
-		const players = (team.players || []).filter(
-			(p) => p.status === "ACTIVE" && p.played === "1",
+		const players = team.players || [];
+		const played = players.filter((p) => p.status === "ACTIVE" && p.played === "1");
+		const injured = players.filter((p) =>
+			p.played !== "1" && (p.notPlayingReason === "INACTIVE_INJURY" || p.notPlayingReason === "DND_INJURY")
 		);
 
-		const starters = players
+		const starters = played
 			.filter((p) => p.starter === "1")
 			.sort((a, b) => a.order - b.order);
 
-		const bench = players
+		const bench = played
 			.filter((p) => p.starter !== "1")
 			.sort((a, b) => a.order - b.order);
 
 		const startersBody = section.querySelector(".starters tbody");
 		const benchBody = section.querySelector(".bench tbody");
-		const benchWrapper = section
-			.querySelector(".bench")
-			.closest(".players-wrapper");
+		const injuriesBody = section.querySelector(".injuries tbody");
 		section.querySelector(".on-court-legend").classList.toggle("hidden", !isLive);
 
 		fillPlayersTable(startersBody, starters, isLive);
 		fillPlayersTable(benchBody, bench, isLive);
 
 		if (!bench.length) {
-			benchWrapper.remove();
+			benchBody.closest(".players-wrapper").remove();
+		}
+
+		if (!injured.length) {
+			injuriesBody.closest(".players-wrapper").remove();
+		} else {
+			for (const player of injured) {
+				const row = createBoxscorePlayerRow(player);
+				row.insertCell().textContent = player.notPlayingDescription?.trim() || "–";
+				injuriesBody.appendChild(row);
+			}
 		}
 
 		teamsEl.appendChild(section);
 	}
 
+	function createBoxscorePlayerRow(player) {
+		const row = playerTemplate.content.firstElementChild.cloneNode(true);
+		row.querySelector(".player-name").textContent = player.nameI || player.name || "";
+		return row;
+	}
+
 	function fillPlayersTable(tbody, players, isLive) {
 		players.forEach((p) => {
 			const s = p.statistics || {};
-			const tr = document.createElement("tr");
-
-			const nameTd = document.createElement("td");
-			const playerCell = document.createElement("div");
-			playerCell.classList.add("player-cell");
-			nameTd.appendChild(playerCell);
-			const nameSpan = document.createElement("span");
-			nameSpan.classList.add("player-name");
-			playerCell.appendChild(nameSpan);
-			nameSpan.textContent = p.nameI || p.name || "";
+			const tr = createBoxscorePlayerRow(p);
+			const playerCell = tr.querySelector(".player-cell");
 			if (p.starter === "1") {
 				const posSpan = document.createElement("span");
 				posSpan.classList.add("player-pos");
@@ -366,8 +328,6 @@ export function createGameRenderer(gameOverlayEl, options) {
 				indicator.title = t("onCourt");
 				playerCell.appendChild(indicator);
 			}
-			tr.appendChild(nameTd);
-
 			const minTd = document.createElement("td");
 			minTd.textContent = formatMinutes(s.minutes || s.minutesCalculated);
 			tr.appendChild(minTd);
@@ -426,21 +386,20 @@ export function createGameRenderer(gameOverlayEl, options) {
 		});
 	}
 
-	function renderPreviousMatchups() {
-		const gameId = gameOverlayEl.dataset.gameId;
-		const currentGame = getScheduleGames().find((game) => game.gameId === gameId);
+	function renderPreviousMatchups(currentGame, scheduleGames) {
+		const gameId = currentGame.gameId;
 		const currentDate = getGameLocalDate(currentGame);
-		const currentAway = currentGame?.awayTeam?.teamTricode;
-		const currentHome = currentGame?.homeTeam?.teamTricode;
+		const currentAway = currentGame.awayTeam.teamTricode;
+		const currentHome = currentGame.homeTeam.teamTricode;
 
 		previousMatchupsEl.replaceChildren();
 
-		if (!gameId || !currentGame || !currentDate || !currentAway || !currentHome) {
+		if (!currentDate || !currentAway || !currentHome) {
 			previousMatchupsSectionEl.classList.add("hidden");
 			return;
 		}
 
-		const previousGames = getScheduleGames()
+		const previousGames = scheduleGames
 			.filter((game) => {
 				const gameDate = getGameLocalDate(game);
 				const away = game.awayTeam?.teamTricode;
@@ -481,10 +440,10 @@ export function createGameRenderer(gameOverlayEl, options) {
 			const awayScoreEl = item.querySelector(".away-score");
 			const homeScoreEl = item.querySelector(".home-score");
 
-			awayEl.style.setProperty("--team-color", getTeamColorValue(awayTeam.teamTricode));
+			awayEl.style.setProperty("--team-color", getTeamColorValue(awayTeam.teamTricode, leagueId));
 			awayEl.querySelector(".name").textContent = `${awayTeam.teamCity} ${awayTeam.teamName}`.trim();
 			awayEl.querySelector(".abbr").textContent = awayTeam.teamTricode;
-			homeEl.style.setProperty("--team-color", getTeamColorValue(homeTeam.teamTricode));
+			homeEl.style.setProperty("--team-color", getTeamColorValue(homeTeam.teamTricode, leagueId));
 			homeEl.querySelector(".name").textContent = `${homeTeam.teamCity} ${homeTeam.teamName}`.trim();
 			homeEl.querySelector(".abbr").textContent = homeTeam.teamTricode;
 
@@ -506,5 +465,5 @@ export function createGameRenderer(gameOverlayEl, options) {
 		previousMatchupsSectionEl.classList.remove("hidden");
 	}
 
-	return { renderBoxscore, renderRosters, renderOverview, renderPlayByPlay, renderPreviousMatchups };
+	return { renderBoxscore, renderOverview, renderPlayByPlay, renderPreviousMatchups };
 }

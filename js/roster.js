@@ -1,0 +1,145 @@
+import { getTeamColorValue } from "./game-colors.js";
+import { fetchApi, getApiUrl, getLocale, t } from "./game-shared.js";
+
+function getHeadCoach(coaches) {
+	if (!Array.isArray(coaches?.headers) || !Array.isArray(coaches.rowSet)) {
+		return "";
+	}
+	const typeIndex = coaches.headers.indexOf("COACH_TYPE");
+	const nameIndex = coaches.headers.indexOf("COACH_NAME");
+	const coach = coaches.rowSet.find((row) => row?.[typeIndex] === "Head Coach");
+	const name = coach?.[nameIndex];
+	return typeof name === "string" ? name.trim() : "";
+}
+
+function getTeamAverages(overall) {
+	const row = overall?.rowSet?.[0];
+	if (!row || !Array.isArray(overall.headers)) {
+		return null;
+	}
+	const stats = Object.fromEntries(overall.headers.map((field, index) => [field, row[index]]));
+	if (!Number.isFinite(stats.GP) || stats.GP <= 0 || !Number.isFinite(stats.FGM)) {
+		return null;
+	}
+	const averages = {
+		twoPointersMade: stats.FGM - stats.FG3M,
+		threePointersMade: stats.FG3M,
+		freeThrowsMade: stats.FTM,
+		reboundsTotal: stats.REB,
+		assists: stats.AST,
+		steals: stats.STL,
+		blocks: stats.BLK,
+		turnoversTotal: stats.TOV,
+		foulsPersonal: stats.PF,
+	};
+	return Object.values(averages).every(Number.isFinite) ? averages : null;
+}
+
+async function fetchPlayerData(url, name) {
+	try {
+		const data = await fetchApi(url, { cache: "default" });
+		const { headers, rowSet } = data.resultSets.find((set) => set.name === name) ?? {};
+		if (!headers?.includes("PLAYER_ID") || !Array.isArray(rowSet)) {
+			throw new Error(`Invalid ${name} response`);
+		}
+		const rows = rowSet.map((row) => Object.fromEntries(headers.map((field, index) => [field, row[index]])));
+		return {
+			rows,
+			coaches: data.resultSets.find((set) => set.name === "Coaches"),
+			averages: getTeamAverages(data.resultSets.find((set) => set.name === "TeamOverall")),
+		};
+	} catch (error) {
+		console.warn(`Could not load ${name}:`, error);
+		return null;
+	}
+}
+
+export function loadTeamDashboard(team, leagueId, season, seasonType) {
+	if (!/^\d{10}$/.test(team.teamId)) {
+		return null;
+	}
+	return fetchPlayerData(
+		getApiUrl(`/players/${team.teamId}`, leagueId, { season, seasonType }),
+		"PlayersSeasonTotals",
+	);
+}
+
+export async function loadTeamRoster(team, leagueId, season, seasonType, dashboard) {
+	const { teamId } = team;
+	if (!/^\d{10}$/.test(teamId)) {
+		return { team, players: [] };
+	}
+	const [roster, stats] = await Promise.all([
+		fetchPlayerData(getApiUrl(`/roster/${teamId}`, leagueId, { season }), "CommonTeamRoster"),
+		dashboard ?? loadTeamDashboard(team, leagueId, season, seasonType),
+	]);
+	const byId = new Map(stats?.rows.map((row) => [String(row.PLAYER_ID), row]));
+	const players = (roster?.rows ?? []).map((player) => ({ ...player, stats: byId.get(String(player.PLAYER_ID)) }))
+		.sort((a, b) => (b.stats?.PTS ?? -1) - (a.stats?.PTS ?? -1));
+	return { team, players, headCoach: getHeadCoach(roster?.coaches), failed: !roster || !stats };
+}
+
+function createRosterRow(player, columns, decimal) {
+	const playerTemplate = document.getElementById("template-roster-player");
+	const row = playerTemplate.content.firstElementChild.cloneNode(true);
+	const name = row.querySelector(".player-name");
+	name.textContent = player.PLAYER.trim().replace(/^(\S)\S*\s+/u, "$1. ");
+	name.title = player.PLAYER;
+	const number = String(player.NUM ?? "").trim();
+	if (number) {
+		row.querySelector(".player-number").textContent = `#${number}`;
+	}
+	row.cells[1].textContent = player.POSITION || "–";
+	for (const column of columns) {
+		const value = player.stats?.[column];
+		const cell = row.insertCell();
+		if (!Number.isFinite(value)) {
+			cell.textContent = "–";
+		} else if (column === "GP") {
+			cell.textContent = value;
+		} else {
+			cell.textContent = decimal.format(column.endsWith("_PCT") ? value * 100 : value);
+		}
+	}
+	return row;
+}
+
+export function renderRosters(teamsEl, rosters, season, seasonType, leagueId) {
+	const documentEl = teamsEl.ownerDocument;
+	const template = documentEl.getElementById("template-roster");
+	const decimal = new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+	const phase = seasonType === "Pre Season" ? "Preseason" : seasonType;
+	teamsEl.replaceChildren();
+	rosters.forEach(({ team, players, headCoach }) => {
+		const section = template.content.firstElementChild.cloneNode(true);
+		section.style.setProperty("--team-color", getTeamColorValue(team.teamTricode, leagueId));
+		section.querySelector(".team-title").textContent = `${team.teamCity} ${team.teamName}`;
+		teamsEl.appendChild(section);
+
+		const note = section.querySelector("p");
+		if (headCoach) {
+			const coach = documentEl.createElement("p");
+			coach.textContent = `Head Coach · ${headCoach}`;
+			note.before(coach);
+		}
+		if (!players.length) {
+			note.textContent = t("noRoster");
+			section.querySelector(".players-wrapper").remove();
+			return;
+		}
+		const headers = section.querySelectorAll("[data-stat]");
+		const columns = [];
+		if (players.some((player) => player.stats)) {
+			note.textContent = t("rosterStats", { phase, season });
+			headers.forEach((header) => columns.push(header.dataset.stat));
+		} else {
+			note.textContent = t("noPlayerStats");
+			headers.forEach((header) => header.remove());
+		}
+
+		const body = section.querySelector("tbody");
+		for (const player of players) {
+			body.appendChild(createRosterRow(player, columns, decimal));
+		}
+	});
+}

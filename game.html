@@ -71,25 +71,25 @@
             <p id="game-context" class="skeleton"></p>
             <h1 id="game-date" class="skeleton"></h1>
             <div class="game-matchup">
-                <div id="away-team" class="hero-team">
+                <a id="away-team" class="hero-team">
                     <span class="team-side" data-i18n="away">Gast</span>
                     <span class="hero-logo"><img class="team-logo" width="180" height="180" alt=""></span>
                     <span class="team-city skeleton"></span>
                     <strong class="team-name skeleton"></strong>
                     <span class="team-record skeleton"></span>
-                </div>
+                </a>
                 <div class="hero-scoreboard">
                     <p id="game-state" data-i18n="loading">Lädt…</p>
                     <strong id="game-score" class="skeleton"></strong>
                     <p id="game-bonus" class="hidden">Bonus</p>
                 </div>
-                <div id="home-team" class="hero-team">
+                <a id="home-team" class="hero-team">
                     <span class="team-side" data-i18n="home">Heim</span>
                     <span class="hero-logo"><img class="team-logo" width="180" height="180" alt=""></span>
                     <span class="team-city skeleton"></span>
                     <strong class="team-name skeleton"></strong>
                     <span class="team-record skeleton"></span>
-                </div>
+                </a>
             </div>
             <p id="game-meta">
                 <span id="game-venue"></span>
@@ -149,6 +149,7 @@
 					</table>
 				</div>
 				<h3 id="team-stats-heading" data-i18n="teamComparison">Team-Vergleich</h3>
+				<p id="team-stats-note" class="lower hidden"></p>
 				<div id="team-stats">
 					<h5 data-i18n="twoPoints">2 Punkte</h5>
 					<div class="stat" data-stat="twoPointersMade">
@@ -212,7 +213,7 @@
         </section>
         <section id="previous-matchups-section" class="hidden">
             <h3 data-i18n="previousMatchups">Letzte Duelle</h3>
-            <div id="previous-matchups"></div>
+            <div id="previous-matchups" class="game-list"></div>
         </section>
     </main>
     <footer>
@@ -256,8 +257,8 @@
 		<tr>
 			<td>
 				<div class="player-cell">
-					<span class="lower"></span>
 					<span class="player-name"></span>
+					<span class="player-number"></span>
 				</div>
 			</td>
 			<td></td>
@@ -312,8 +313,28 @@
 					<tbody></tbody>
 				</table>
 			</div>
+			<div class="players-wrapper">
+				<table class="players-table injuries">
+					<thead>
+						<tr>
+							<th data-i18n="injured">Verletzte</th>
+							<th data-i18n="injuryReason">Grund</th>
+						</tr>
+					</thead>
+					<tbody></tbody>
+				</table>
+			</div>
 			<p class="on-court-legend hidden" data-i18n="onCourt">Auf dem Platz</p>
 		</section>
+	</template>
+	<template id="template-boxscore-player">
+		<tr>
+			<td>
+				<div class="player-cell">
+					<span class="player-name"></span>
+				</div>
+			</td>
+		</tr>
 	</template>
 	<template id="template-broadcast-provider">
 		<span class="broadcast-provider">

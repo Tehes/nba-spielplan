@@ -1,6 +1,6 @@
-export function getGamePageUrl(gameId, league, mode) {
-	const url = new URL("../game.html", import.meta.url);
-	url.search = new URLSearchParams({ id: gameId, league, mode }).toString();
+export function getDetailPageUrl(page, id, league, mode) {
+	const url = new URL(`../${page}.html`, import.meta.url);
+	url.search = new URLSearchParams({ id, league, mode }).toString();
 	return url.href;
 }
 
@@ -13,7 +13,7 @@ function formatCalendarDate(date) {
 }
 
 export function downloadGameCalendar({ gameId, league, mode, title, start, location, description }) {
-	const url = getGamePageUrl(gameId, league, mode);
+	const url = getDetailPageUrl("game", gameId, league, mode);
 	const lines = [
 		"BEGIN:VCALENDAR",
 		"VERSION:2.0",
@@ -58,9 +58,7 @@ export function downloadGameCalendar({ gameId, league, mode, title, start, locat
 	setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
 }
 
-export async function shareGame(gameId, league, mode, title) {
-	const url = getGamePageUrl(gameId, league, mode);
-
+export async function sharePage(url, title) {
 	if (navigator.share) {
 		try {
 			await navigator.share({ title, url });
@@ -69,13 +67,13 @@ export async function shareGame(gameId, league, mode, title) {
 			if (error.name === "AbortError") {
 				return;
 			}
-			console.warn("Native sharing failed; offering the game link instead:", error);
+			console.warn("Native sharing failed; offering the link instead:", error);
 		}
 	}
 
 	try {
 		await navigator.clipboard.writeText(url);
 	} catch (error) {
-		console.warn("Game link could not be copied:", error);
+		console.warn("Link could not be copied:", error);
 	}
 }

@@ -1,10 +1,10 @@
-import { EXCITEMENT_VERSION } from "./excitement.js";
+import { EXCITEMENT_VERSION, parseClockToSeconds } from "./excitement.js";
 
-export const API_BASE_URL = "https://nba-spielplan.tehes.workers.dev";
-export const MODE_STORAGE_KEY = "nba-spielplan_mode";
+const API_BASE_URL = "https://nba-spielplan.tehes.workers.dev";
+const MODE_STORAGE_KEY = "nba-spielplan_mode";
 export const LEAGUE_STORAGE_KEY = "nba-spielplan_league";
-export const SCHEDULE_CACHE_VERSION = "4";
-export const STANDINGS_CACHE_VERSION = "4";
+const SCHEDULE_CACHE_VERSION = "4";
+const STANDINGS_CACHE_VERSION = "4";
 export const LIVE_REFRESH_INTERVAL_MS = 10_000;
 const GAME_MAX_DURATION_MS = 195 * 60_000;
 export const MODES = {
@@ -24,7 +24,6 @@ export const MODES = {
 export const SUPPORTED_MODES = new Set(Object.keys(MODES));
 export const LEAGUES = {
 	nba: {
-		id: "nba",
 		label: "NBA",
 		storagePrefix: "nba",
 		logoPath: "img/NBA",
@@ -32,12 +31,10 @@ export const LEAGUES = {
 		regularSeasonPrefix: "002",
 		postseasonPrefixes: ["004", "005"],
 		regularSeasonGamesPerTeam: 82,
-		recapHost: "nba.com",
 		supportsIstBracket: true,
 		supportsPlayoffBracket: true,
 	},
 	wnba: {
-		id: "wnba",
 		label: "WNBA",
 		storagePrefix: "wnba",
 		logoPath: "img/WNBA",
@@ -45,28 +42,28 @@ export const LEAGUES = {
 		regularSeasonPrefix: "102",
 		postseasonPrefixes: ["104"],
 		regularSeasonGamesPerTeam: 44,
-		recapHost: "wnba.com",
 		supportsIstBracket: false,
 		supportsPlayoffBracket: true,
 	},
 };
 export const SUPPORTED_LEAGUES = new Set(Object.keys(LEAGUES));
-export const LOCALES = {
+const LOCALES = {
 	de: "de-DE",
 	en: "en-US",
 };
-export const MANIFEST_BY_LANGUAGE = {
+const MANIFEST_BY_LANGUAGE = {
 	de: "manifest.json",
 	en: "manifest-en.json",
 };
 export const BUCKETS_URL = "https://tehes.github.io/buckets/";
-export const messages = {
+const messages = {
 	de: {
 		appName: "NBA-Spielplan",
 		shareGame: "Teilen",
 		addToCalendar: "Zum Kalender hinzufügen",
 		calendarDescription: "{league} · Geplante Dauer ca. 3 Stunden.",
 		backToSchedule: "Spielplan",
+		allGames: "Alle Spiele",
 		gameNotFound: "Diese Partie ist im aktuellen Spielplan nicht verfügbar.",
 		gameLoadFailed: "Die Spieldaten konnten nicht geladen werden.",
 		retry: "Erneut versuchen",
@@ -94,9 +91,30 @@ export const messages = {
 		home: "Heim",
 		standingsJump: "Zur Tabelle",
 		moreGames: "weitere Spiele",
+		showMoreDays: "Weitere 7 Tage anzeigen",
+		showEarlierDays: "Vorherige 7 Tage anzeigen",
+		showMoreGame: "Ein weiteres Spiel anzeigen",
+		showEarlierGame: "Vorheriges Spiel anzeigen",
+		showMoreGames: "Weitere {count} Spiele anzeigen",
+		showEarlierGames: "Vorherige {count} Spiele anzeigen",
+		showSeason: "Gesamte Saison anzeigen",
 		topExcitementGames: "Top 10 spannendste Spiele",
 		noMoreScheduledGames: "Keine weiteren Spiele geplant.",
 		allTeams: "Alle Teams",
+		teamPage: "Zum Team",
+		teamNotFound: "Dieses Team ist im aktuellen Spielplan nicht verfügbar.",
+		teamLoadFailed: "Die Teamdaten konnten nicht geladen werden.",
+		record: "Bilanz",
+		streak: "Serie",
+		lastGames: "Letzte {count} Spiele",
+		lastRecord: "Letzte {count}",
+		lastGame: "Letztes Spiel",
+		nextGame: "Nächstes Spiel",
+		upcoming: "Anstehende Spiele",
+		results: "Ergebnisse",
+		teamLeaders: "Top-Spieler",
+		wnbaLeaders: "Top-Spielerinnen",
+		roster: "Roster",
 		allBroadcasters: "Alle Anbieter",
 		hidePastGames: "vergangene Spiele ausblenden",
 		primetimeOnly: "Nur Prime-Time-Spiele",
@@ -132,6 +150,8 @@ export const messages = {
 		noPlayByPlay: "Keine Play-by-Play-Daten verfügbar.",
 		starters: "Starter",
 		bench: "Bank",
+		injured: "Verletzte",
+		injuryReason: "Grund",
 		onCourt: "Auf dem Platz",
 		notScheduled: "Noch offen",
 		timePlaceholder: "HH:MM",
@@ -171,6 +191,7 @@ export const messages = {
 		addToCalendar: "Add to calendar",
 		calendarDescription: "{league} · Estimated duration: 3 hours.",
 		backToSchedule: "Schedule",
+		allGames: "All games",
 		gameNotFound: "This game is not available in the current schedule.",
 		gameLoadFailed: "Game data could not be loaded.",
 		retry: "Try again",
@@ -198,9 +219,30 @@ export const messages = {
 		home: "Home",
 		standingsJump: "Jump to standings",
 		moreGames: "More games",
+		showMoreDays: "Show next 7 days",
+		showEarlierDays: "Show previous 7 days",
+		showMoreGame: "Show one more game",
+		showEarlierGame: "Show previous game",
+		showMoreGames: "Show {count} more games",
+		showEarlierGames: "Show previous {count} games",
+		showSeason: "Show full season",
 		topExcitementGames: "Top 10 most exciting games",
 		noMoreScheduledGames: "No more games scheduled.",
 		allTeams: "All teams",
+		teamPage: "View team",
+		teamNotFound: "This team is not available in the current schedule.",
+		teamLoadFailed: "Team data could not be loaded.",
+		record: "Record",
+		streak: "Streak",
+		lastGames: "Last {count} games",
+		lastRecord: "Last {count}",
+		lastGame: "Last game",
+		nextGame: "Next game",
+		upcoming: "Upcoming games",
+		results: "Results",
+		teamLeaders: "Team leaders",
+		wnbaLeaders: "Team leaders",
+		roster: "Roster",
 		allBroadcasters: "All broadcasters",
 		hidePastGames: "Hide past games",
 		primetimeOnly: "Prime-time games only",
@@ -236,6 +278,8 @@ export const messages = {
 		noPlayByPlay: "No play-by-play data available.",
 		starters: "Starters",
 		bench: "Bench",
+		injured: "Injured",
+		injuryReason: "Reason",
 		onCourt: "On court",
 		notScheduled: "TBD",
 		timePlaceholder: "HH:MM",
@@ -271,6 +315,61 @@ export const messages = {
 	},
 };
 
+let currentLanguage = "de";
+
+export function getInitialMode() {
+	const requested = new URL(globalThis.location.href).searchParams.get("mode");
+	if (SUPPORTED_MODES.has(requested)) {
+		return requested;
+	}
+	try {
+		const stored = localStorage.getItem(MODE_STORAGE_KEY);
+		if (SUPPORTED_MODES.has(stored)) {
+			return stored;
+		}
+	} catch (error) {
+		console.warn("Mode preference could not be read:", error);
+	}
+	return navigator.language?.toLowerCase().startsWith("de") ? "de" : "en-us";
+}
+
+export function saveMode(mode) {
+	try {
+		localStorage.setItem(MODE_STORAGE_KEY, mode);
+	} catch (error) {
+		console.warn("Mode preference could not be saved:", error);
+	}
+}
+
+export function getLocale() {
+	return LOCALES[currentLanguage];
+}
+
+export function t(key, replacements = {}) {
+	let text = messages[currentLanguage][key] || messages.de[key] || key;
+	for (const [name, value] of Object.entries(replacements)) {
+		text = text.split(`{${name}}`).join(String(value));
+	}
+	return text;
+}
+
+export function translateElements(root) {
+	for (const element of root.querySelectorAll("[data-i18n]")) {
+		element.textContent = t(element.dataset.i18n);
+	}
+}
+
+export function applyPageMode(mode, modePicker) {
+	currentLanguage = MODES[mode].language;
+	document.documentElement.lang = currentLanguage;
+	modePicker.value = mode;
+	document.getElementById("app-manifest").href = MANIFEST_BY_LANGUAGE[currentLanguage];
+	translateElements(document);
+	for (const element of document.querySelectorAll("[data-i18n-content]")) {
+		element.content = t(element.dataset.i18nContent);
+	}
+}
+
 export function getApiUrl(path, leagueId, params = {}) {
 	const url = new URL(path, API_BASE_URL);
 	// Preserve the existing offline keys, including the explicit league on NBA odds.
@@ -287,6 +386,10 @@ export function getApiUrl(path, leagueId, params = {}) {
 
 export function getScheduleUrl(leagueId, region) {
 	return getApiUrl("/schedule", leagueId, { region, scheduleVersion: SCHEDULE_CACHE_VERSION });
+}
+
+export function getStandingsUrl(leagueId, season) {
+	return getApiUrl("/standings", leagueId, { standingsVersion: STANDINGS_CACHE_VERSION, season });
 }
 
 export function getScheduleData(data) {
@@ -393,11 +496,6 @@ export async function fetchRatings(cache, gameIds) {
 		return data.missing;
 	}
 	return [];
-}
-
-export function isFinalPlayByPlay(data) {
-	const last = data?.game?.actions?.at(-1);
-	return last?.actionType === "game" && last.subType === "end";
 }
 
 export function getGameState(game, { live, boxscore, now = Date.now(), fromCache = false } = {}) {
@@ -569,15 +667,10 @@ export async function refreshSnapshot(url, etag, apply) {
 }
 
 export function formatMinutes(isoDuration) {
-	if (!isoDuration || typeof isoDuration !== "string") return "";
-
-	const match = isoDuration.match(/PT(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?/);
-	if (!match) return "";
-
-	const minutes = match[1] ? parseInt(match[1], 10) : 0;
-	const secondsFloat = match[2] ? parseFloat(match[2]) : 0;
-	const totalSeconds = Math.round(minutes * 60 + secondsFloat);
-
+	const totalSeconds = parseClockToSeconds(isoDuration);
+	if (!Number.isFinite(totalSeconds)) {
+		return "";
+	}
 	const m = Math.floor(totalSeconds / 60);
 	const s = totalSeconds % 60;
 
@@ -619,8 +712,9 @@ export function getExcitementVerdictKey(score) {
 	return "verdictSkip";
 }
 
-export function getBroadcastLabels(game, currentBroadcastRegion, currentLanguage) {
-	if (currentBroadcastRegion === "none") {
+export function getBroadcastLabels(game, mode) {
+	const { broadcastRegion, language } = MODES[mode];
+	if (broadcastRegion === "none") {
 		return [];
 	}
 
@@ -637,7 +731,7 @@ export function getBroadcastLabels(game, currentBroadcastRegion, currentLanguage
 		const abbreviation = broadcaster.broadcasterAbbreviation || "";
 
 		if (
-			currentLanguage === "de" &&
+			language === "de" &&
 			(
 				display.startsWith("Sky Sport") ||
 				abbreviation.startsWith("SKYGermany") ||
@@ -661,7 +755,7 @@ export function getBroadcastLabels(game, currentBroadcastRegion, currentLanguage
 	return Array.from(labels);
 }
 
-export function getLiveLabel(live, t, actions = []) {
+export function getLiveLabel(live, actions = []) {
 	if (!live) return "LIVE";
 
 	// Pregame

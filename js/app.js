@@ -2,6 +2,7 @@
 Imports
 ---------------------------------------------------------------------------------------------------*/
 import {
+	applyPageMode,
 	BUCKETS_URL,
 	canRefresh,
 	createRatingCache,
@@ -11,27 +12,27 @@ import {
 	getApiUrl,
 	getBroadcastLabels,
 	getGameState,
+	getInitialMode,
 	getLiveLabel,
+	getLocale,
 	getScheduleData,
 	getScheduleUrl,
+	getStandingsUrl,
 	LEAGUE_STORAGE_KEY,
 	LEAGUES,
 	listenForFeedActivity,
 	LIVE_REFRESH_INTERVAL_MS,
-	LOCALES,
-	MANIFEST_BY_LANGUAGE,
-	messages,
-	MODE_STORAGE_KEY,
 	MODES,
 	readSnapshot,
 	refreshSnapshot,
-	STANDINGS_CACHE_VERSION,
+	saveMode,
 	SUPPORTED_LEAGUES,
 	SUPPORTED_MODES,
+	t,
 } from "./game-shared.js";
-import { getGamePageUrl } from "./game-links.js";
-import { setTeamLogo } from "./team-logos.js";
-import { getMatchupColors } from "./game-colors.js";
+import { getDetailPageUrl } from "./game-links.js";
+import { createGameCard, getGameLabel, setCardText, updateCardTeams } from "./game-card.js";
+import { getMatchupColors, getTeamColorValue, isLeagueTeam } from "./game-colors.js";
 import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
 import { initServiceWorker } from "./service-worker-manager.js";
 
@@ -47,10 +48,7 @@ const NBA_DIVISION_ORDER = [
 	"Southwest",
 ];
 let currentMode = getInitialMode();
-let currentLanguage = getModeLanguage(currentMode);
-let currentLocale = getLocale(currentLanguage);
 let currentLeague = getInitialLeague();
-let currentBroadcastRegion = getModeBroadcastRegion(currentMode);
 
 // Data Holders
 let liveById = new Map();
@@ -73,16 +71,8 @@ let istBracket = null;
 let cupHideAt = Infinity;
 let playoffBracket = null;
 
-let eastData = [];
-let westData = [];
-let overallData = [];
-let divisionsData = {};
 let showConferenceStandings = false;
 let showDivisionStandings = false;
-
-let standingsOverall;
-let standingsEast;
-let standingsWest;
 
 let snapshotTags = new Map();
 let refreshAt = 0;
@@ -91,6 +81,8 @@ let refreshPending = false;
 let lastCheckedDay = getCalendarDayKey(new Date());
 let requestCycleFailed = false;
 let selectedDay = getInitialSelectedDay();
+let earlierPages = 1;
+let laterPages = 1;
 const selectedBroadcasters = new Set();
 let broadcasterSelectionOnOpen = null;
 
@@ -101,12 +93,19 @@ const todayNextButton = document.querySelector("#today-next");
 const todayEl = document.querySelector("#today");
 const todayInfoEl = document.querySelector("#info");
 const moreEl = document.querySelector("#more");
+const earlierButton = document.querySelector("#show-earlier");
+const scheduleActions = document.querySelector("#schedule-actions");
+const moreButton = document.querySelector("#show-more");
+const seasonButton = document.querySelector("#show-season");
 const topExcitementHeadlineEl = document.querySelector("#top-excitement-headline");
 const topExcitementEl = document.querySelector("#top-excitement");
 const progressValue = document.querySelector("#progress-value");
 const requestWarningEl = document.querySelector("#request-warning");
 const modePicker = document.querySelector("#mode-picker");
 const leagueTabs = document.querySelectorAll("#league-tabs .tab");
+const standingsOverall = document.querySelector("#overall table");
+const standingsEast = document.querySelector("#east table");
+const standingsWest = document.querySelector("#west table");
 const overallStandingsEl = document.querySelector("#overall-standings");
 const conferenceStandingsWrapperEl = document.querySelector(".conference-standings-wrapper");
 const conferenceStandingsEls = document.querySelectorAll(".conference-standings");
@@ -115,6 +114,7 @@ const divisionStandingsEl = document.querySelector("#division-standings");
 const divisionStandingsToggleEl = document.querySelector(".standings-division-toggle");
 const checkboxDivisionStandings = document.querySelector(".standings-division-toggle input");
 const teamPicker = document.querySelector("#team-picker");
+const teamLink = document.querySelector("#team-link");
 const broadcasterPicker = document.querySelector("#broadcaster-picker");
 const broadcasterSummary = broadcasterPicker.querySelector("summary span");
 const broadcasterList = broadcasterPicker.querySelector(".broadcaster-list");
@@ -134,10 +134,10 @@ const playoffsEl = document.querySelector("#playoffs");
 const westernEl = document.querySelector("#western");
 const easternEl = document.querySelector("#eastern");
 const finalsEl = document.querySelector("#finals");
-const manifestLink = document.querySelector("#app-manifest");
 
 // Constants
 const RETRY_INTERVAL_MS = 60_000;
+const FILTERED_PAGE_SIZE = 20;
 const CUP_FINAL_HIDE_MS = 5 * 24 * 60 * 60 * 1000; // 5 days
 const FORCE_SHOW_CUP_BRACKET = false;
 
@@ -153,22 +153,6 @@ checkboxShowScores.checked = JSON.parse(
 checkboxShowRating.checked = JSON.parse(
 	localStorage.getItem("nba-spielplan_showRating") || "true",
 );
-
-function getInitialMode() {
-	const url = new URL(globalThis.location.href);
-	const urlMode = url.searchParams.get("mode");
-
-	if (SUPPORTED_MODES.has(urlMode)) {
-		return urlMode;
-	}
-
-	const storedMode = localStorage.getItem(MODE_STORAGE_KEY);
-	if (SUPPORTED_MODES.has(storedMode)) {
-		return storedMode;
-	}
-
-	return navigator.language?.toLowerCase().startsWith("de") ? "de" : "en-us";
-}
 
 function getInitialLeague() {
 	const url = new URL(globalThis.location.href);
@@ -198,41 +182,26 @@ function getInitialSelectedDay() {
 	return getStartOfCalendarDay(new Date());
 }
 
-function getLocale(language) {
-	return LOCALES[language] || LOCALES.de;
-}
-
-function getModeLanguage(mode) {
-	return MODES[mode]?.language || MODES.de.language;
-}
-
-function getModeBroadcastRegion(mode) {
-	return MODES[mode]?.broadcastRegion || MODES.de.broadcastRegion;
-}
-
-function getCurrentLeague() {
-	return LEAGUES[currentLeague] || LEAGUES.nba;
-}
-
-function getExcitementCacheKey(leagueId, gameId) {
-	return `${leagueId}:${gameId}`;
-}
-
 function getRelatedFeeds() {
 	const season = activeSeason;
-	const standingsUrl = getApiUrl("/standings", currentLeague, { standingsVersion: STANDINGS_CACHE_VERSION, season });
-	const feeds = [[standingsUrl, handleStandingsData]];
-	if (getCurrentLeague().supportsIstBracket) {
-		feeds.push([getApiUrl("/istbracket", currentLeague, { season }), handleIstBracketData]);
+	const feeds = [[getStandingsUrl(currentLeague, season), handleStandingsData]];
+	if (LEAGUES[currentLeague].supportsIstBracket) {
+		feeds.push([
+			getApiUrl("/istbracket", currentLeague, { season }),
+			(json) => handleBracketData(json, "istBracketSeries"),
+		]);
 	}
-	if (getCurrentLeague().supportsPlayoffBracket) {
-		feeds.push([getApiUrl("/playoffbracket", currentLeague, { season }), handlePlayoffBracketData]);
+	if (LEAGUES[currentLeague].supportsPlayoffBracket) {
+		feeds.push([
+			getApiUrl("/playoffbracket", currentLeague, { season }),
+			(json) => handleBracketData(json, "playoffBracketSeries"),
+		]);
 	}
 	return feeds;
 }
 
 function getStandingsPreferenceStorageKey(preference) {
-	return `${getCurrentLeague().storagePrefix}_${preference}`;
+	return `${LEAGUES[currentLeague].storagePrefix}_${preference}`;
 }
 
 function loadStandingsViewPreferences() {
@@ -246,11 +215,6 @@ function loadStandingsViewPreferences() {
 
 function storeStandingsViewPreference(preference, value) {
 	localStorage.setItem(getStandingsPreferenceStorageKey(preference), String(value));
-}
-
-function getTeamColorValue(teamTricode) {
-	const league = getCurrentLeague();
-	return `var(--${league.colorPrefix}${teamTricode})`;
 }
 
 function getCalendarDayKey(date) {
@@ -279,17 +243,6 @@ function getCalendarDayTime(date) {
 
 function hasValidLocalDate(game) {
 	return game?.localDate instanceof Date && !Number.isNaN(game.localDate.getTime());
-}
-
-function t(key, replacements = {}) {
-	const dictionary = messages[currentLanguage] || messages.de;
-	let text = dictionary[key] || messages.de[key] || key;
-
-	Object.entries(replacements).forEach(([name, value]) => {
-		text = text.split(`{${name}}`).join(String(value));
-	});
-
-	return text;
 }
 
 function getScheduleDateBounds() {
@@ -331,7 +284,7 @@ function formatSelectedDayHeadline() {
 		return t("tomorrowHeadline");
 	}
 
-	return selectedDay.toLocaleDateString(currentLocale, {
+	return selectedDay.toLocaleDateString(getLocale(), {
 		day: "2-digit",
 		month: "2-digit",
 		year: "numeric",
@@ -353,12 +306,6 @@ function updateTodayNavigation() {
 	todayNextButton.disabled = !max || selectedTime >= max.getTime();
 }
 
-function resetSelectedDay() {
-	selectedDay = getStartOfCalendarDay(new Date());
-	syncSelectedDayUrl();
-	updateTodayNavigation();
-}
-
 function moveSelectedDay(days) {
 	const { min, max } = getScheduleDateBounds();
 
@@ -376,18 +323,18 @@ function moveSelectedDay(days) {
 	}
 
 	selectedDay = nextDay;
-	syncSelectedDayUrl();
+	syncScheduleUrl();
 	renderTodaysGames();
-	renderMoreGames();
+	resetMoreGames();
 }
 
-function sortGamesByLocalDate(gamesToSort) {
-	return gamesToSort.slice().sort((a, b) => a.localDate - b.localDate);
+function compareGameDates(a, b) {
+	return a.localDate - b.localDate;
 }
 
 function getSelectedDayGames() {
 	if (isSelectedDayToday()) {
-		return sortGamesByLocalDate(games.today);
+		return games.today;
 	}
 
 	const selectedDayKey = getCalendarDayKey(selectedDay);
@@ -395,15 +342,17 @@ function getSelectedDayGames() {
 		return hasValidLocalDate(game) && getCalendarDayKey(game.localDate) === selectedDayKey;
 	});
 
-	return sortGamesByLocalDate(dayGames);
+	return dayGames.sort(compareGameDates);
 }
 
 function getMoreViewGames() {
 	const selectedDayTime = selectedDay.getTime();
-	const selectedGameIds = new Set(getSelectedDayGames().map((game) => game.gameId));
+	const team = teamPicker.value;
+	const selectedGameIds = isSelectedDayToday() ? new Set(games.today.map((game) => game.gameId)) : null;
 	let gamesToDisplay = games.finished.concat(games.today, games.scheduled).filter((game) => {
-		return hasValidLocalDate(game) &&
-			!selectedGameIds.has(game.gameId) &&
+		return (!team || game.awayTeam.teamTricode === team || game.homeTeam.teamTricode === team) &&
+			hasValidLocalDate(game) &&
+			!selectedGameIds?.has(game.gameId) &&
 			getCalendarDayTime(game.localDate) !== selectedDayTime;
 	});
 
@@ -424,74 +373,28 @@ function getMoreViewGames() {
 
 	if (selectedBroadcasters.size) {
 		gamesToDisplay = gamesToDisplay.filter((game) => {
-			return getBroadcastLabels(game, currentBroadcastRegion, currentLanguage)
+			return getBroadcastLabels(game, currentMode)
 				.some((provider) => selectedBroadcasters.has(provider));
 		});
 	}
 
-	return sortGamesByLocalDate(gamesToDisplay);
+	return gamesToDisplay.sort(compareGameDates);
 }
 
 function getScheduleGameState(game, now) {
 	return getGameState(game, { live: liveById.get(game.gameId), now, fromCache: scheduleFromCache });
 }
 
-function syncModeUrl() {
-	const url = new URL(globalThis.location.href);
+function syncScheduleUrl(url = new URL(globalThis.location.href)) {
 	url.searchParams.set("mode", currentMode);
 	url.searchParams.delete("lang");
 	url.searchParams.delete("region");
-
-	globalThis.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-}
-
-function syncLeagueUrl() {
-	const url = new URL(globalThis.location.href);
-
-	if (currentLeague === "nba") {
-		url.searchParams.delete("league");
-	} else {
-		url.searchParams.set("league", currentLeague);
-	}
-
-	globalThis.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-}
-
-function syncSelectedDayUrl() {
-	const url = new URL(globalThis.location.href);
 	if (isSelectedDayToday()) {
 		url.searchParams.delete("date");
 	} else {
 		url.searchParams.set("date", getCalendarDayKey(selectedDay));
 	}
-	globalThis.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
-}
-
-function applyStaticTranslations() {
-	document.documentElement.lang = currentLanguage;
-
-	document.querySelectorAll("[data-i18n]").forEach((element) => {
-		element.textContent = t(element.dataset.i18n);
-	});
-
-	document.querySelectorAll("[data-i18n-content]").forEach((element) => {
-		element.setAttribute("content", t(element.dataset.i18nContent));
-	});
-
-	if (modePicker) {
-		modePicker.value = currentMode;
-	}
-
-	updateLeagueTabs();
-	updateStandingsViewControls();
-	updateTeamPicker();
-
-	if (manifestLink) {
-		manifestLink.setAttribute(
-			"href",
-			MANIFEST_BY_LANGUAGE[currentLanguage] || MANIFEST_BY_LANGUAGE.de,
-		);
-	}
+	globalThis.history.replaceState({}, "", url);
 }
 
 function rerenderLocalizedUi() {
@@ -513,33 +416,17 @@ function rerenderLocalizedUi() {
 	}
 }
 
-function applyMode() {
-	currentLanguage = getModeLanguage(currentMode);
-	currentBroadcastRegion = getModeBroadcastRegion(currentMode);
-	currentLocale = getLocale(currentLanguage);
-	localStorage.setItem(MODE_STORAGE_KEY, currentMode);
-	syncModeUrl();
-	syncSelectedDayUrl();
-	applyStaticTranslations();
-	rerenderLocalizedUi();
-}
-
 function setMode(mode) {
 	if (!SUPPORTED_MODES.has(mode) || mode === currentMode) {
 		return;
 	}
 
-	selectedBroadcasters.clear();
-	broadcasterSelectionOnOpen = null;
-	broadcasterPicker.open = false;
-	const previousScheduleUrl = getScheduleUrl(currentLeague, currentBroadcastRegion);
 	currentMode = mode;
-	applyMode();
-
-	if (getScheduleUrl(currentLeague, currentBroadcastRegion) !== previousScheduleUrl) {
-		resetLeagueData();
-		loadData();
-	}
+	saveMode(mode);
+	applyPageMode(mode, modePicker);
+	resetLeagueData();
+	syncScheduleUrl();
+	loadData();
 }
 
 function updateLeagueTabs() {
@@ -580,16 +467,11 @@ function isCurrentSeasonResponse(json) {
 }
 
 function resetSeasonDependentData() {
-	snapshotTags.clear();
+	resetSchedulePages();
 	standings = null;
 	istBracket = null;
 	playoffBracket = null;
-	eastData = [];
-	westData = [];
-	overallData = [];
-	divisionsData = {};
 	pendingRatings.clear();
-	topExcitementByLeague.delete(currentLeague);
 	resetStandingsRows();
 	resetTopExcitementSection();
 	resetCupBracket();
@@ -598,6 +480,8 @@ function resetSeasonDependentData() {
 }
 
 function resetLeagueData() {
+	earlierButton.classList.add("hidden");
+	scheduleActions.classList.add("hidden");
 	selectedBroadcasters.clear();
 	broadcasterSelectionOnOpen = null;
 	broadcasterPicker.open = false;
@@ -605,38 +489,27 @@ function resetLeagueData() {
 	scheduleFromCache = true;
 	liveById = new Map();
 	ratingCache = null;
-	pendingRatings.clear();
 	topExcitementByLeague.clear();
 	scheduleGames = [];
 	updateBroadcasterPicker();
-	standings = null;
 	activeSeason = null;
 	games = {
 		today: [],
 		finished: [],
 		scheduled: [],
 	};
-	istBracket = null;
-	playoffBracket = null;
-	eastData = [];
-	westData = [];
-	overallData = [];
-	divisionsData = {};
-	resetSelectedDay();
+	selectedDay = getStartOfCalendarDay(new Date());
+	updateTodayNavigation();
 	loadStandingsViewPreferences();
 	snapshotTags = new Map();
+	resetSeasonDependentData();
 	refreshAt = 0;
 	loading = false;
 	refreshPending = false;
 	todayEl.replaceChildren();
 	moreEl.replaceChildren();
-	resetTopExcitementSection();
 	progressValue.style.width = "0%";
 	progressValue.textContent = "";
-	resetCupBracket();
-	resetPlayoffBracket();
-	resetStandingsRows();
-	updateStandingsViewControls();
 	updateTeamPicker();
 }
 
@@ -647,9 +520,15 @@ function setLeague(league) {
 
 	currentLeague = league;
 	localStorage.setItem(LEAGUE_STORAGE_KEY, currentLeague);
-	syncLeagueUrl();
+	const url = new URL(globalThis.location.href);
+	if (currentLeague === "nba") {
+		url.searchParams.delete("league");
+	} else {
+		url.searchParams.set("league", currentLeague);
+	}
 	updateLeagueTabs();
 	resetLeagueData();
+	syncScheduleUrl(url);
 	globalThis.umami?.track("Schedule", { action: "leagueChange", league: currentLeague });
 	loadData();
 }
@@ -674,13 +553,13 @@ function prepareGameData() {
 			game.date = t("notScheduled");
 			game.time = t("timePlaceholder");
 		} else {
-			game.date = game.localDate.toLocaleDateString(currentLocale, {
+			game.date = game.localDate.toLocaleDateString(getLocale(), {
 				weekday: "short",
 				day: "2-digit",
 				month: "2-digit",
 				year: "numeric",
 			});
-			game.time = game.localDate.toLocaleTimeString(currentLocale, {
+			game.time = game.localDate.toLocaleTimeString(getLocale(), {
 				hour: "numeric",
 				minute: "2-digit",
 			});
@@ -694,46 +573,25 @@ function prepareGameData() {
 		else if (game.localDate >= tomorrowStart && !isPostponed) games.scheduled.push(game);
 	});
 
-	games.today.sort((a, b) => a.localDate - b.localDate);
-	games.finished.sort((a, b) => a.localDate - b.localDate);
-	games.scheduled.sort((a, b) => a.localDate - b.localDate);
+	games.today.sort(compareGameDates);
 }
 
 /* --------------------------------------------------------------------------------------------------
 PROGRESS BAR
 ---------------------------------------------------------------------------------------------------*/
 function isRegularSeasonGame(game) {
-	return game?.gameId?.startsWith(getCurrentLeague().regularSeasonPrefix) === true;
-}
-
-function isPostseasonGame(game) {
-	return getCurrentLeague().postseasonPrefixes.some((prefix) => {
-		return game?.gameId?.startsWith(prefix) === true;
-	});
-}
-
-function getTeamRecordLabel(team) {
-	return `${team.wins}-${team.losses}`;
-}
-
-function getTeamMetaLabel(game, team, preferPostseasonSeed = false) {
-	if (preferPostseasonSeed && !checkboxShowScores.checked && isPostseasonGame(game)) {
-		const seed = Number(team?.seed);
-		return seed > 0 ? `#${seed}` : getTeamRecordLabel(team);
-	}
-
-	return getTeamRecordLabel(team);
+	return game?.gameId?.startsWith(LEAGUES[currentLeague].regularSeasonPrefix) === true;
 }
 
 function getRegularSeasonProgressPercentage() {
-	const teamCount = eastData.length + westData.length;
+	const teamCount = standings ? standings.east.length + standings.west.length : 0;
 	if (teamCount === 0) {
 		return null;
 	}
 
 	const done = (games.finished?.filter((g) => g.gameStatus === 3 && isRegularSeasonGame(g)).length ?? 0) +
 		(games.today?.filter((g) => g.gameStatus === 3 && isRegularSeasonGame(g)).length ?? 0);
-	const total = teamCount * getCurrentLeague().regularSeasonGamesPerTeam / 2;
+	const total = teamCount * LEAGUES[currentLeague].regularSeasonGamesPerTeam / 2;
 
 	return Math.min(100, Math.floor((done * 100) / total));
 }
@@ -752,10 +610,6 @@ function setProgressBar() {
 
 function showRequestWarning() {
 	requestWarningEl.classList.remove("hidden");
-}
-
-function hideRequestWarning() {
-	requestWarningEl.classList.add("hidden");
 }
 
 function markRequestFailed() {
@@ -797,7 +651,6 @@ function createMatchupNode(series, extraClass, options = {}) {
 	if (extraClass) {
 		node.classList.add(extraClass);
 	}
-	node.dataset.round = series?.roundNumber ?? "";
 
 	const teamANameEl = node.querySelector(".teamA .teamname");
 	const teamBNameEl = node.querySelector(".teamB .teamname");
@@ -858,12 +711,12 @@ function createMatchupNode(series, extraClass, options = {}) {
 
 	teamANameEl.textContent = topCode || "";
 	if (topCode) {
-		teamANameEl.style.setProperty("background-color", getTeamColorValue(topCode));
+		teamANameEl.style.setProperty("background-color", getTeamColorValue(topCode, currentLeague, null));
 	}
 
 	teamBNameEl.textContent = bottomCode || "";
 	if (bottomCode) {
-		teamBNameEl.style.setProperty("background-color", getTeamColorValue(bottomCode));
+		teamBNameEl.style.setProperty("background-color", getTeamColorValue(bottomCode, currentLeague, null));
 	}
 
 	// Show "-" unless we have a valid final score
@@ -1115,13 +968,13 @@ function updatePlayoffBracket() {
 }
 
 function updateBrackets() {
-	if (getCurrentLeague().supportsIstBracket) {
+	if (LEAGUES[currentLeague].supportsIstBracket) {
 		updateCupBracket();
 	} else {
 		resetCupBracket();
 	}
 
-	if (getCurrentLeague().supportsPlayoffBracket) {
+	if (LEAGUES[currentLeague].supportsPlayoffBracket) {
 		updatePlayoffBracket();
 	} else {
 		resetPlayoffBracket();
@@ -1161,7 +1014,7 @@ function getFinalLabel(game, date, pendingExcitementRatings) {
 	}
 
 	// A schedule refresh can replace the card while its rating is still loading.
-	const cacheKey = getExcitementCacheKey(currentLeague, game.gameId);
+	const cacheKey = `${currentLeague}:${game.gameId}`;
 	let request = pendingRatings.get(cacheKey);
 	if (!request) {
 		request = { gameId: game.gameId, cacheKey };
@@ -1172,20 +1025,13 @@ function getFinalLabel(game, date, pendingExcitementRatings) {
 	return request.waiting ? t("final") : "…";
 }
 
-function setCardText(element, value) {
-	const text = String(value);
-	if (element.textContent !== text) {
-		element.textContent = text;
-	}
-}
-
 function renderGameCardState(card, game, state, pendingExcitementRatings = null) {
-	const { isLive, isFinal, isPostponed, homeScore, awayScore } = state;
+	const { isLive, isFinal, isPostponed } = state;
 	const selected = pendingExcitementRatings !== null;
 	const date = card.querySelector(".date");
 	date.classList.toggle("live", isLive);
 	if (isLive) {
-		setCardText(date, getLiveLabel(state.current, t));
+		setCardText(date, getLiveLabel(state.current));
 	} else if (isFinal && selected) {
 		setCardText(date, getFinalLabel(game, date, pendingExcitementRatings));
 	} else {
@@ -1193,17 +1039,7 @@ function renderGameCardState(card, game, state, pendingExcitementRatings = null)
 	}
 
 	const showScores = checkboxShowScores.checked && (isLive || isFinal);
-	const fallback = isLive ? "—" : "";
-	const home = card.querySelector(".home-team .score");
-	const away = card.querySelector(".visiting-team .score");
-	setCardText(home, showScores ? homeScore ?? fallback : "");
-	setCardText(away, showScores ? awayScore ?? fallback : "");
-	home.classList.toggle("lower", showScores && isFinal && homeScore < awayScore);
-	away.classList.toggle("lower", showScores && isFinal && awayScore < homeScore);
-	const homeWL = card.querySelector(".home-team .wl");
-	const awayWL = card.querySelector(".visiting-team .wl");
-	setCardText(homeWL, showScores ? "" : getTeamMetaLabel(game, game.homeTeam, isFinal));
-	setCardText(awayWL, showScores ? "" : getTeamMetaLabel(game, game.awayTeam, isFinal));
+	updateCardTeams(card, game, state, currentLeague, showScores);
 
 	// Only today's games can change between schedule refreshes, whichever list contains the card.
 	if (games.today.includes(game)) {
@@ -1246,7 +1082,7 @@ function refreshLiveCards() {
 		const statusChanged = state.isLive !== previous.isLive || state.isFinal !== previous.isFinal ||
 			state.isPostponed !== previous.isPostponed;
 		const clockChanged = state.isLive && state.current !== previous.current &&
-			getLiveLabel(state.current, t) !== getLiveLabel(previous.current, t);
+			getLiveLabel(state.current) !== getLiveLabel(previous.current);
 		if (!scoresChanged && !statusChanged && !clockChanged) {
 			continue;
 		}
@@ -1269,53 +1105,9 @@ function renderTodaysGames() {
 	if (selectedGames.length > 0) {
 		selectedGames.forEach((g) => {
 			const state = getScheduleGameState(g, now);
-			const template = document.querySelector("#template-today");
-			const clone = template.content.cloneNode(true);
-			const card = clone.querySelector(".card");
-			card.dataset.gameId = g.gameId;
-			card.href = getGamePageUrl(g.gameId, currentLeague, currentMode);
-
-			const homeTeam = clone.querySelector(".home-team");
-			const visitingTeam = clone.querySelector(".visiting-team");
-			const homeLogo = homeTeam.querySelector(".logo");
-			const visitingLogo = visitingTeam.querySelector(".logo");
-			const homeName = homeTeam.querySelector(".name");
-			const visitingName = visitingTeam.querySelector(".name");
-			const homeAbbr = homeTeam.querySelector(".abbr");
-			const visitingAbbr = visitingTeam.querySelector(".abbr");
-			const gameLabelEl = clone.querySelector(".game-label");
-			const broadcastLabelEl = clone.querySelector(".broadcast-label");
-			const label = g.gameLabel || g.gameSubtype || "";
-			const subLabel = g.gameSubLabel;
-
-			const matchupColors = getMatchupColors(g.awayTeam.teamTricode, g.homeTeam.teamTricode, currentLeague);
-
-			// Team UI
-			homeTeam.style.setProperty(
-				"--team-color",
-				matchupColors?.[g.homeTeam.teamTricode]?.hex ?? getTeamColorValue(g.homeTeam.teamTricode),
-			);
-			visitingTeam.style.setProperty(
-				"--team-color",
-				matchupColors?.[g.awayTeam.teamTricode]?.hex ?? getTeamColorValue(g.awayTeam.teamTricode),
-			);
-			setTeamLogo(homeLogo, g.homeTeam.teamTricode, currentLeague, matchupColors?.[g.homeTeam.teamTricode]?.hex);
-			setTeamLogo(
-				visitingLogo,
-				g.awayTeam.teamTricode,
-				currentLeague,
-				matchupColors?.[g.awayTeam.teamTricode]?.hex,
-			);
-			homeName.textContent = `${g.homeTeam.teamCity} ${g.homeTeam.teamName}`.trim();
-			visitingName.textContent = `${g.awayTeam.teamCity} ${g.awayTeam.teamName}`.trim();
-			homeAbbr.textContent = g.homeTeam.teamTricode;
-			visitingAbbr.textContent = g.awayTeam.teamTricode;
-
-			gameLabelEl.textContent = label ? (subLabel ? `${label} – ${subLabel}` : label) : subLabel;
-			broadcastLabelEl.textContent = getBroadcastLabels(g, currentBroadcastRegion, currentLanguage).join(" · ");
-
+			const card = createGameCard(g, currentLeague, currentMode, true);
 			renderGameCardState(card, g, state, pendingExcitementRatings);
-			todayEl.appendChild(clone);
+			todayEl.appendChild(card);
 		});
 	} else {
 		renderEmptyTodayState();
@@ -1387,7 +1179,7 @@ function getBroadcasterSelection() {
 
 function updateBroadcasterSummary() {
 	broadcasterSummary.textContent = selectedBroadcasters.size
-		? Array.from(selectedBroadcasters).sort((a, b) => a.localeCompare(b, currentLocale)).join(" · ")
+		? Array.from(selectedBroadcasters).sort((a, b) => a.localeCompare(b, getLocale())).join(" · ")
 		: t("allBroadcasters");
 }
 
@@ -1395,10 +1187,10 @@ function updateBroadcasterPicker() {
 	const providers = Array.from(
 		new Set(
 			scheduleGames.flatMap((game) => {
-				return getBroadcastLabels(game, currentBroadcastRegion, currentLanguage);
+				return getBroadcastLabels(game, currentMode);
 			}),
 		),
-	).sort((a, b) => a.localeCompare(b, currentLocale));
+	).sort((a, b) => a.localeCompare(b, getLocale()));
 
 	for (const provider of selectedBroadcasters) {
 		if (!providers.includes(provider)) {
@@ -1437,8 +1229,8 @@ function getTeamsForPicker() {
 		});
 	};
 
-	eastData.forEach(addTeam);
-	westData.forEach(addTeam);
+	standings?.east.forEach(addTeam);
+	standings?.west.forEach(addTeam);
 
 	if (!teams.size && scheduleGames.length) {
 		scheduleGames.forEach((game) => {
@@ -1478,6 +1270,13 @@ function updateTeamPicker() {
 	if (teams.some((team) => team.teamTricode === selectedTeam)) {
 		teamPicker.value = selectedTeam;
 	}
+	updateTeamLink();
+}
+
+function updateTeamLink() {
+	const code = teamPicker.value;
+	teamLink.classList.toggle("hidden", !code || !isLeagueTeam(code, currentLeague));
+	teamLink.href = getDetailPageUrl("team", code, currentLeague, currentMode);
 }
 
 function renderMoreEmptyState() {
@@ -1487,14 +1286,66 @@ function renderMoreEmptyState() {
 	moreEl.appendChild(emptyState);
 }
 
+function resetSchedulePages() {
+	earlierPages = 1;
+	laterPages = 1;
+}
+
+function resetMoreGames() {
+	resetSchedulePages();
+	renderMoreGames();
+}
+
+// Both directions start with the games closest to the selected day.
+function getVisibleGames(items, direction, pages, byCount) {
+	if (teamPicker.value || pages === Infinity) {
+		return items;
+	}
+	if (byCount) {
+		return items.slice(0, pages * FILTERED_PAGE_SIZE);
+	}
+
+	let boundary = selectedDay;
+	let count = 0;
+	for (let page = 0; page < pages && count < items.length; page++) {
+		boundary = addCalendarDays(boundary, direction * 7);
+		const nextDay = getStartOfCalendarDay(items[count].localDate);
+		// Skip empty weeks during season breaks.
+		if ((nextDay - boundary) * direction > 0) {
+			boundary = addCalendarDays(nextDay, direction * 6);
+		}
+		while (count < items.length && (getCalendarDayTime(items[count].localDate) - boundary) * direction <= 0) {
+			count++;
+		}
+	}
+	return items.slice(0, count);
+}
+
 function renderMoreGames() {
 	let dateHeadline = "";
 	let jumpLinkInserted = false;
-	moreEl.innerHTML = "";
+	moreEl.replaceChildren();
 
 	const selectedDayTime = selectedDay.getTime();
-	const gamesToDisplay = getMoreViewGames();
+	const matches = getMoreViewGames();
+	const earlier = matches.filter((game) => game.localDate < selectedDay).reverse();
+	const later = matches.filter((game) => game.localDate > selectedDay);
+	const byCount = checkboxPrimetime.checked || selectedBroadcasters.size > 0;
+	const visibleEarlier = getVisibleGames(earlier, -1, earlierPages, byCount);
+	const visibleLater = getVisibleGames(later, 1, laterPages, byCount);
+	const earlierCount = Math.min(FILTERED_PAGE_SIZE, earlier.length - visibleEarlier.length);
+	const laterCount = Math.min(FILTERED_PAGE_SIZE, later.length - visibleLater.length);
+	earlierButton.classList.toggle("hidden", earlierCount === 0);
+	moreButton.classList.toggle("hidden", laterCount === 0);
+	scheduleActions.classList.toggle("hidden", earlierCount === 0 && laterCount === 0);
+	earlierButton.textContent = byCount
+		? t(earlierCount === 1 ? "showEarlierGame" : "showEarlierGames", { count: earlierCount })
+		: t("showEarlierDays");
+	moreButton.textContent = byCount
+		? t(laterCount === 1 ? "showMoreGame" : "showMoreGames", { count: laterCount })
+		: t("showMoreDays");
 
+	const gamesToDisplay = visibleEarlier.reverse().concat(visibleLater);
 	if (!gamesToDisplay.length) {
 		renderMoreEmptyState();
 		return;
@@ -1526,83 +1377,16 @@ function renderMoreGames() {
 			}
 		}
 
-		const template = document.querySelector("#template-more");
-		const clone = template.content.cloneNode(true);
-
-		const card = clone.querySelector(".card");
-		const homeTeam = clone.querySelector(".home-team");
-		const visitingTeam = clone.querySelector(".visiting-team");
-		const homeName = homeTeam.querySelector(".name");
-		const visitingName = visitingTeam.querySelector(".name");
-		const homeColor = homeTeam.querySelector(".color");
-		const visitingColor = visitingTeam.querySelector(".color");
-		const homeAbbr = homeTeam.querySelector(".abbr");
-		const visitingAbbr = visitingTeam.querySelector(".abbr");
-		const gameLabelEl = clone.querySelector(".game-label");
-		const broadcastLabelEl = clone.querySelector(".broadcast-label");
-		const label = (g.gameLabel || "").trim();
-		const subLabel = (g.gameSubLabel || "").trim();
-
-		const matchupColors = getMatchupColors(g.awayTeam.teamTricode, g.homeTeam.teamTricode, currentLeague);
-
-		homeName.textContent = `${g.homeTeam.teamCity} ${g.homeTeam.teamName}`.trim();
-		visitingName.textContent = `${g.awayTeam.teamCity} ${g.awayTeam.teamName}`.trim();
-		homeAbbr.textContent = g.homeTeam.teamTricode;
-		homeColor.style.setProperty(
-			"--team-color",
-			matchupColors?.[g.homeTeam.teamTricode]?.hex ?? getTeamColorValue(g.homeTeam.teamTricode),
-		);
-		visitingAbbr.textContent = g.awayTeam.teamTricode;
-		visitingColor.style.setProperty(
-			"--team-color",
-			matchupColors?.[g.awayTeam.teamTricode]?.hex ?? getTeamColorValue(g.awayTeam.teamTricode),
-		);
-		card.dataset.abbr = `${g.awayTeam.teamTricode}/${g.homeTeam.teamTricode}`;
-		card.dataset.gameId = g.gameId;
-		card.href = getGamePageUrl(g.gameId, currentLeague, currentMode);
-		gameLabelEl.textContent = label ? subLabel ? `${label} – ${subLabel}` : label : subLabel;
-		broadcastLabelEl.textContent = getBroadcastLabels(g, currentBroadcastRegion, currentLanguage).join(" · ");
-
+		const card = createGameCard(g, currentLeague, currentMode);
 		renderGameCardState(card, g, getScheduleGameState(g));
-		moreEl.appendChild(clone);
+		moreEl.appendChild(card);
 	});
-	filterTeams();
-}
-
-function filterTeams() {
-	const selectedTeam = teamPicker.value;
-
-	if (selectedTeam !== "") {
-		const otherTeams = document.querySelectorAll(
-			`#more .card:not([data-abbr*="${selectedTeam}"])`,
-		);
-		for (const card of otherTeams) {
-			card.remove();
-		}
-		const emptyHeadlines = document.querySelectorAll(
-			"#more h3:not(:has(+ .card))",
-		);
-		for (const emptyHeadline of emptyHeadlines) {
-			emptyHeadline.remove();
-		}
-	}
 }
 
 function resetTopExcitementSection() {
 	topExcitementEl.replaceChildren();
 	topExcitementEl.classList.add("hidden");
 	topExcitementHeadlineEl.classList.add("hidden");
-}
-
-function getTopExcitementTeamName(team) {
-	return `${team?.teamCity || ""} ${team?.teamName || ""}`.trim();
-}
-
-function getTopExcitementGameLabel(item) {
-	const label = (item.gameLabel || "").trim();
-	const subLabel = (item.gameSubLabel || "").trim();
-
-	return label ? subLabel ? `${label} – ${subLabel}` : label : subLabel;
 }
 
 function formatTopExcitementGameDate(item) {
@@ -1612,7 +1396,7 @@ function formatTopExcitementGameDate(item) {
 		return t("notScheduled");
 	}
 
-	return gameDate.toLocaleDateString(currentLocale, {
+	return gameDate.toLocaleDateString(getLocale(), {
 		day: "2-digit",
 		month: "2-digit",
 		year: "2-digit",
@@ -1623,41 +1407,35 @@ function renderTopExcitementCard(item) {
 	const template = document.querySelector("#template-top-excitement");
 	const clone = template.content.cloneNode(true);
 	const card = clone.querySelector(".card");
-	const homeTeam = clone.querySelector(".home-team");
-	const visitingTeam = clone.querySelector(".visiting-team");
-	const homeScore = Number(item.homeScore);
-	const visitingScore = Number(item.awayScore);
 	const scheduleGame = scheduleGames.find((game) => game.gameId === item.gameId);
 	const matchupColors = getMatchupColors(item.awayTeam?.teamTricode, item.homeTeam?.teamTricode, currentLeague);
 
 	clone.querySelector(".rating").textContent = formatExcitementRating(Number(item.excitement));
 	clone.querySelector(".date").textContent = formatTopExcitementGameDate(item);
-	clone.querySelector(".game-label").textContent = getTopExcitementGameLabel(item);
+	clone.querySelector(".game-label").textContent = getGameLabel(item);
 
-	homeTeam.querySelector(".name").textContent = getTopExcitementTeamName(item.homeTeam);
-	homeTeam.querySelector(".abbr").textContent = item.homeTeam?.teamTricode || "";
-	homeTeam.querySelector(".score").textContent = Number.isFinite(homeScore) ? homeScore : "";
-	homeTeam.querySelector(".color").style.setProperty(
-		"--team-color",
-		matchupColors?.[item.homeTeam?.teamTricode]?.hex ?? getTeamColorValue(item.homeTeam?.teamTricode),
-	);
-
-	visitingTeam.querySelector(".name").textContent = getTopExcitementTeamName(item.awayTeam);
-	visitingTeam.querySelector(".abbr").textContent = item.awayTeam?.teamTricode || "";
-	visitingTeam.querySelector(".score").textContent = Number.isFinite(visitingScore) ? visitingScore : "";
-	visitingTeam.querySelector(".color").style.setProperty(
-		"--team-color",
-		matchupColors?.[item.awayTeam?.teamTricode]?.hex ?? getTeamColorValue(item.awayTeam?.teamTricode),
-	);
-
-	if (Number.isFinite(homeScore) && Number.isFinite(visitingScore)) {
-		homeTeam.querySelector(".score").classList.toggle("lower", homeScore < visitingScore);
-		visitingTeam.querySelector(".score").classList.toggle("lower", visitingScore < homeScore);
+	const homeScore = Number(item.homeScore);
+	const awayScore = Number(item.awayScore);
+	const hasScores = Number.isFinite(homeScore) && Number.isFinite(awayScore);
+	const sides = [
+		[".visiting-team", item.awayTeam, awayScore, homeScore],
+		[".home-team", item.homeTeam, homeScore, awayScore],
+	];
+	for (const [selector, team, score, other] of sides) {
+		const side = card.querySelector(selector);
+		const code = team?.teamTricode || "";
+		const color = matchupColors?.[code]?.hex ?? getTeamColorValue(code, currentLeague, null);
+		side.querySelector(".color").style.setProperty("--team-color", color);
+		side.querySelector(".name").textContent = `${team?.teamCity || ""} ${team?.teamName || ""}`.trim();
+		side.querySelector(".abbr").textContent = code;
+		const points = side.querySelector(".score");
+		points.textContent = Number.isFinite(score) ? score : "";
+		points.classList.toggle("lower", hasScores && score < other);
 	}
 
 	if (scheduleGame) {
 		card.dataset.gameId = item.gameId;
-		card.href = getGamePageUrl(item.gameId, currentLeague, currentMode);
+		card.href = getDetailPageUrl("game", item.gameId, currentLeague, currentMode);
 	}
 
 	return clone;
@@ -1683,7 +1461,8 @@ function renderTopExcitementGames() {
 	topExcitementEl.classList.remove("hidden");
 }
 
-async function loadTopExcitementGames(leagueId = currentLeague) {
+async function loadTopExcitementGames() {
+	const leagueId = currentLeague;
 	if (getRegularSeasonProgressPercentage() !== 100) {
 		resetTopExcitementSection();
 		return;
@@ -1760,7 +1539,7 @@ STANDINGS
 ---------------------------------------------------------------------------------------------------*/
 
 function getOverallStandingsData() {
-	return eastData.concat(westData).slice().sort((a, b) => {
+	return standings.east.concat(standings.west).sort((a, b) => {
 		const aRank = Number(a.playoffRank) || Number.POSITIVE_INFINITY;
 		const bRank = Number(b.playoffRank) || Number.POSITIVE_INFINITY;
 
@@ -1823,7 +1602,7 @@ function renderStandingsTable(table, data, options = {}) {
 	const tbody = table.querySelector("tbody");
 	const rows = data.map((team, index) => {
 		const row = document.createElement("tr");
-		row.style.setProperty("--team-color", getTeamColorValue(team.teamTricode));
+		row.style.setProperty("--team-color", getTeamColorValue(team.teamTricode, currentLeague, null));
 
 		[
 			rankKey ? team[rankKey] || index + 1 : index + 1,
@@ -1833,9 +1612,16 @@ function renderStandingsTable(table, data, options = {}) {
 			team.streak,
 			team.home,
 			team.away,
-		].forEach((value) => {
+		].forEach((value, column) => {
 			const cell = document.createElement("td");
-			cell.textContent = value;
+			if (column === 1) {
+				const link = document.createElement("a");
+				link.href = getDetailPageUrl("team", team.teamTricode, currentLeague, currentMode);
+				link.textContent = value;
+				cell.appendChild(link);
+			} else {
+				cell.textContent = value;
+			}
 			row.appendChild(cell);
 		});
 
@@ -1853,7 +1639,7 @@ function renderDivisionStandings() {
 	}
 
 	NBA_DIVISION_ORDER.forEach((division) => {
-		const data = divisionsData[division];
+		const data = standings.divisions?.[division];
 
 		if (!data?.length) {
 			return;
@@ -1880,27 +1666,13 @@ function renderDivisionStandings() {
 }
 
 function renderStandings() {
-	const tables = [
-		{ table: standingsWest, data: westData },
-		{ table: standingsEast, data: eastData },
-	];
-
 	updateStandingsViewControls();
-
-	if (!standingsOverall || !standingsWest || !standingsEast) {
-		return;
-	}
-
-	overallData = getOverallStandingsData();
-	renderStandingsTable(standingsOverall, overallData, {
+	renderStandingsTable(standingsOverall, getOverallStandingsData(), {
 		rankKey: "playoffRank",
 		gbKey: "leagueGb",
 	});
-
-	tables.forEach(({ table, data }) => {
-		renderStandingsTable(table, data);
-	});
-
+	renderStandingsTable(standingsWest, standings.west);
+	renderStandingsTable(standingsEast, standings.east);
 	renderDivisionStandings();
 }
 
@@ -1912,6 +1684,8 @@ function handleScheduleData(json, fromCache = true) {
 	const { season, games: items } = getScheduleData(json);
 	if (activeSeason && activeSeason !== season) {
 		console.log("Active season changed", activeSeason, season);
+		snapshotTags.clear();
+		topExcitementByLeague.delete(currentLeague);
 		resetSeasonDependentData();
 	}
 	if (season !== ratingCache?.season) {
@@ -1920,12 +1694,6 @@ function handleScheduleData(json, fromCache = true) {
 	activeSeason = season;
 	scheduleGames = items;
 	scheduleFromCache = fromCache || !navigator.onLine;
-
-	games = {
-		today: [],
-		finished: [],
-		scheduled: [],
-	};
 
 	prepareGameData();
 	updateBroadcasterPicker();
@@ -1945,57 +1713,23 @@ function handleStandingsData(json) {
 		throw new Error("Standings data not available");
 	}
 
-	activeSeason = activeSeason || json.season;
 	standings = json;
-
-	// Store new-format arrays directly
-	eastData = standings.east.slice();
-	westData = standings.west.slice();
-	overallData = getOverallStandingsData();
-	divisionsData = standings.divisions || {};
 	setProgressBar();
 	loadTopExcitementGames();
-
-	standingsOverall = document.querySelector("#overall table");
-	standingsEast = document.querySelector("#east table");
-	standingsWest = document.querySelector("#west table");
-
 	updateTeamPicker();
 	renderStandings();
 }
 
-function handleIstBracketData(json) {
-	if (
-		!isCurrentSeasonResponse(json) ||
-		json.available === false ||
-		!Array.isArray(json.bracket?.istBracketSeries)
-	) {
-		istBracket = null;
-		resetCupBracket();
-		console.log("IST bracket data not available. Skipping cup bracket rendering.");
-		return;
+function handleBracketData(json, seriesKey) {
+	const available = isCurrentSeasonResponse(json) && json.available !== false &&
+		Array.isArray(json.bracket?.[seriesKey]);
+	if (seriesKey === "istBracketSeries") {
+		istBracket = available ? json : null;
+		updateCupBracket();
+	} else {
+		playoffBracket = available ? json : null;
+		updatePlayoffBracket();
 	}
-
-	activeSeason = activeSeason || json.season;
-	istBracket = json;
-	updateBrackets();
-}
-
-function handlePlayoffBracketData(json) {
-	if (
-		!isCurrentSeasonResponse(json) ||
-		json.available === false ||
-		!Array.isArray(json.bracket?.playoffBracketSeries)
-	) {
-		playoffBracket = null;
-		resetPlayoffBracket();
-		console.log("Playoff bracket data not available. Skipping playoff bracket rendering.");
-		return;
-	}
-
-	activeSeason = activeSeason || json.season;
-	playoffBracket = json;
-	updateBrackets();
 }
 
 async function loadData() {
@@ -2005,7 +1739,7 @@ async function loadData() {
 	loading = true;
 	requestCycleFailed = false;
 	const tags = snapshotTags;
-	const scheduleUrl = getScheduleUrl(currentLeague, currentBroadcastRegion);
+	const scheduleUrl = getScheduleUrl(currentLeague, MODES[currentMode].broadcastRegion);
 
 	// Switching league or region replaces the map, even if the user quickly switches back.
 	const restore = async (url, apply) => {
@@ -2080,7 +1814,7 @@ async function loadData() {
 			return;
 		}
 		if (!requestCycleFailed) {
-			hideRequestWarning();
+			requestWarningEl.classList.add("hidden");
 		}
 	} finally {
 		if (tags === snapshotTags) {
@@ -2117,13 +1851,18 @@ function init() {
 	});
 
 	loadStandingsViewPreferences();
-	applyMode();
+	saveMode(currentMode);
+	applyPageMode(currentMode, modePicker);
+	syncScheduleUrl();
+	updateLeagueTabs();
+	updateStandingsViewControls();
+	updateTeamPicker();
 	globalThis.umami?.track("Schedule", {
 		action: "init",
 		league: currentLeague,
 		mode: currentMode,
-		language: currentLanguage,
-		broadcastRegion: currentBroadcastRegion,
+		language: MODES[currentMode].language,
+		broadcastRegion: MODES[currentMode].broadcastRegion,
 		showScores: checkboxShowScores.checked,
 		showExcitementRating: checkboxShowRating.checked,
 		hidePastGames: checkboxHidePastGames.checked,
@@ -2182,7 +1921,7 @@ function init() {
 			selectedBroadcasters.delete(input.value);
 		}
 		updateBroadcasterSummary();
-		renderMoreGames();
+		resetMoreGames();
 	});
 	broadcasterResetButton.addEventListener("click", () => {
 		selectedBroadcasters.clear();
@@ -2190,7 +1929,7 @@ function init() {
 			input.checked = false;
 		});
 		updateBroadcasterSummary();
-		renderMoreGames();
+		resetMoreGames();
 	});
 	document.addEventListener("click", (event) => {
 		if (!broadcasterPicker.contains(event.target)) {
@@ -2204,15 +1943,16 @@ function init() {
 		}
 	});
 	teamPicker.addEventListener("change", () => {
+		updateTeamLink();
 		globalThis.umami?.track("Schedule", {
 			action: "teamFilter",
 			league: currentLeague,
 			team: teamPicker.value || "all",
 		});
-		renderMoreGames();
+		resetMoreGames();
 	});
 	checkboxHidePastGames.addEventListener("change", () => {
-		renderMoreGames();
+		resetMoreGames();
 		if (!checkboxHidePastGames.checked) {
 			scrollToLastPastHeadline();
 		}
@@ -2220,7 +1960,28 @@ function init() {
 
 	checkboxPrimetime.addEventListener("change", () => {
 		localStorage.setItem("nba-spielplan_primetime", checkboxPrimetime.checked);
+		resetMoreGames();
+	});
+
+	earlierButton.addEventListener("click", () => {
+		earlierPages++;
 		renderMoreGames();
+	});
+	moreButton.addEventListener("click", () => {
+		laterPages++;
+		renderMoreGames();
+	});
+	seasonButton.addEventListener("click", () => {
+		// Expanding past games also inserts rows above the current viewport.
+		const lastCard = moreEl.lastElementChild;
+		const top = lastCard.getBoundingClientRect().top;
+		earlierPages = Infinity;
+		laterPages = Infinity;
+		renderMoreGames();
+		if (!checkboxHidePastGames.checked) {
+			const card = moreEl.querySelector(`[data-game-id="${lastCard.dataset.gameId}"]`);
+			globalThis.scrollBy({ top: card.getBoundingClientRect().top - top, behavior: "instant" });
+		}
 	});
 
 	checkboxShowRating.addEventListener("change", () => {
@@ -2248,11 +2009,4 @@ function init() {
 	setInterval(refreshIfDue, LIVE_REFRESH_INTERVAL_MS);
 }
 
-/* --------------------------------------------------------------------------------------------------
-public members, exposed with return statement
----------------------------------------------------------------------------------------------------*/
-globalThis.app = {
-	init,
-};
-
-globalThis.app.init();
+init();

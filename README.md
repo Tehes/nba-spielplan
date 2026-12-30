@@ -38,7 +38,10 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     and reloading restore it. Today uses no date parameter; without a valid date, the schedule starts with today.
 
 - **More games view**
-  - Lists recent results plus upcoming games, grouped by date.
+  - Starts with the next seven days, grouped by date. Expand the schedule a week at a time
+    or show the full season with your filters applied.
+  - Team selection shows all matching games. Prime-time and broadcaster filters without a team
+    show 20 matches at a time. When past games are visible, you can expand them separately.
   - Adjusts around the selected Today view date so the currently focused day is not duplicated.
   - Filters by franchise (team picker), hides already played games, or restricts the list to “prime
     time” tip-offs (18:00–23:59 local time).
@@ -84,14 +87,34 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Live scores resume immediately when you return to the schedule. The app reuses up-to-date
     schedules, standings and brackets.
 
+- **Team pages**
+  - Open a team from the standings, the team filter or either logo on a game page.
+    A link like `team.html?id=BOS&league=nba&mode=de` always follows the active season.
+  - Overview shows home and away records and the regular-season leaders in points, rebounds
+    and assists per game. The next game and five recent results appear below the stats.
+    During a game, the live score moves to the top, just below the team header.
+  - The circles show the last ten regular-season results, with the most recent on the right.
+    Filled circles mark wins and outlined circles mark losses. Hover over a circle to see the matchup and score.
+  - Schedule groups games by month. Expand past results for the full list.
+    The visitor is on the left and the home team on the right. In both Overview and Schedule,
+    a filled W circle marks a win for the selected team and an outlined L marks a loss.
+    Like the game page, team pages always show scores.
+  - Sort the roster by any stat. Once the team's schedule includes playoff games, switch
+    between Regular Season and Playoffs.
+  - Share a specific tab with `#overview`, `#schedule` or `#roster`.
+
 - **Game details**
   - Open when clicking a game card.
+  - Before tip-off, the team comparison shows per-game averages for the current phase of the season.
+    The same bars switch to game totals once play begins.
   - Before tip-off, the Rosters tab shows both teams and their per-game stats for the current
     phase of the season. It becomes the Boxscore tab when the game starts.
   - Shows previous head-to-head matchups between the two teams before the selected game.
   - Shows full period scoring (Q1–Q4, OT1+).
   - Lists starters and bench with complete statlines (MIN, PTS, REB, AST, STL, BLK, TOV, PF, FG, 3P,
     FT).
+  - Lists players who missed the game due to injury below each team's bench, with the reason
+    reported in the boxscore.
   - Marks players currently on the court with a red dot during live games.
   - “Animated Replay” opens finished NBA and WNBA games in
     [Hoops Replay](https://github.com/Tehes/hoops-replay), another project by the same author, in a new
@@ -104,7 +127,7 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Calculates an excitement score (0–100) for finished games from play-by-play closeness, lead
     changes, comebacks, crunch-time moments, offense, and OT bonuses.
   - Shows a labeled 0–10 rating between the hero card and game details once a game is final.
-  - Both pages share final ratings in `localStorage` so they appear immediately, even offline.
+  - The home page and game pages share final ratings in `localStorage` so they appear immediately, even offline.
     Each league keeps its ratings until the schedule confirms a new season or the rating version changes.
   - The backend calculates all ratings once the last play confirms the end of the game.
     The schedule can show ratings without downloading the play-by-play feed.
@@ -118,7 +141,7 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     score. Scores are always visible here, independently of the schedule's spoiler preference.
   - Overview, Boxscore, and Play-by-Play use the game rendering module. `#overview`, `#boxscore`,
     and `#playbyplay` can select a tab directly. Before tip-off, `#boxscore` opens Rosters.
-  - Both pages check the scoreboard every 10 seconds from tip-off while visible and online.
+  - All three pages check the scoreboard every 10 seconds from tip-off while visible and online.
     Slow box score or play-by-play requests leave the score and clock free to update.
     A confirmed result stops live polling and triggers a refresh of the shared offline schedule.
   - In the 48 hours before a confirmed NBA tip-off, Overview shows estimated win probabilities
@@ -159,6 +182,8 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
 - **Privacy-first**
   - No ads or advertising trackers.
   - Uses lightweight Umami analytics loaded from `cloud.umami.is`.
+  - Only the team overview requests player portraits. It loads them for the team leaders
+    directly from `cdn.nba.com` or `cdn.wnba.com` without sending a referrer.
 
 ---
 
@@ -176,7 +201,9 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 | ---------------------- | ------------------------------- | ---------------------------------------------------------------------------------------- |
 | `/schedule`            | Raw league schedule             | Shared per league and broadcast region, with a separate offline copy on the device.       |
 | `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                       |
-| `/scoreboard`          | Live in-day scoreboard feed     | Schedule and game detail pages share a 10-second cache per league.                       |
+| `/scoreboard`          | Live in-day scoreboard feed     | Schedule, team and game pages share a 10-second cache per league.                        |
+| `/roster/:teamId`      | Team roster                     | Used by team pages and pregame rosters for the active season.                           |
+| `/players/:teamId`     | Per-game player statistics      | Team and game pages match player IDs for the selected season phase.                      |
 | `/odds`                | Estimated win probabilities     | NBA only. All games share one normalized FanDuel feed for 15 minutes.                     |
 | `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                      |
 | `/fetch-excitement`    | Game ratings                    | POST returns stored scores and computes missing ratings from final play-by-play.         |
@@ -198,7 +225,7 @@ has elapsed. When no game is scheduled within three days, a visit can trigger a 
 
 When a visitor's request uses the feed container, the Worker can fill in up to 15 missing
 ratings in the background. It reuses cached play-by-play and never starts the container for
-this work. Both pages send only finished game IDs without a local rating to
+this work. The home page and game pages send only finished game IDs without a local rating to
 `/fetch-excitement`. The Worker checks stored ratings and cached plays first. For a confirmed
 final with neither available, it can fetch the plays on demand. The Worker saves the new
 rating for everyone. Once regular-season progress reaches 100%, the client reads
@@ -231,7 +258,7 @@ The browser favicon and app icon use separate SVGs in `icons/`. Export both PNGs
 | `192x192.png`  | 192×192  | Apple touch icon on iPhone and iPad, PWA | `any` (default)  |
 | `512x512.png`  | 512×512  | Home screens and app launchers           | `any maskable`   |
 
-Use the same icon links in `index.html` and `game.html`.
+Use the same icon links in `index.html`, `game.html` and `team.html`.
 
 ```html
 <link rel="apple-touch-icon" href="icons/192x192.png" />
@@ -240,7 +267,7 @@ Use the same icon links in `index.html` and `game.html`.
 
 ### Service Worker
 
-- Both `js/app.js` and `js/game.js` call `initServiceWorker()` with the shared settings from
+- `js/app.js`, `js/game.js` and `js/team.js` call `initServiceWorker()` with the shared settings from
   `js/service-worker-config.js`. Keep `USE_SERVICE_WORKER` and `AUTO_RELOAD_ON_SW_UPDATE` set to `true`.
 - Keep `js/service-worker-manager.js` byte-identical to the
   [Starting Template](https://github.com/Tehes/startingTemplate). It registers `service-worker.js`

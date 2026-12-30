@@ -1,4 +1,5 @@
 import {
+	applyPageMode,
 	canRefresh,
 	createRatingCache,
 	createScoreboardPoller,
@@ -9,30 +10,32 @@ import {
 	getBroadcastLabels,
 	getExcitementVerdictKey,
 	getGameState,
+	getInitialMode,
 	getLiveLabel,
+	getLocale,
 	getScheduleData,
 	getScheduleUrl,
-	isFinalPlayByPlay,
 	LEAGUES,
 	listenForFeedActivity,
 	LIVE_REFRESH_INTERVAL_MS,
-	LOCALES,
-	MANIFEST_BY_LANGUAGE,
-	messages,
-	MODE_STORAGE_KEY,
 	MODES,
 	readSnapshot,
 	refreshSnapshot,
+	saveMode,
+	t,
 	writeSnapshot,
 } from "./game-shared.js";
+import { isFinalPlayByPlay } from "./excitement.js";
+import { loadTeamDashboard, loadTeamRoster, renderRosters } from "./roster.js";
 import { createGameRenderer } from "./game-renderer.js";
-import { downloadGameCalendar, shareGame } from "./game-links.js";
-import { getMatchupColors } from "./game-colors.js";
+import { downloadGameCalendar, getDetailPageUrl, sharePage } from "./game-links.js";
+import { getMatchupColors, getTeamColorValue, isLeagueTeam } from "./game-colors.js";
 import { setTeamLogo } from "./team-logos.js";
 import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
 import { initServiceWorker } from "./service-worker-manager.js";
 
 const REFRESH_INTERVAL_MS = 60000;
+const PREGAME_STATS_REFRESH_MS = 15 * 60000;
 const ODDS_REFRESH_MS = 15 * 60000;
 const ODDS_WINDOW_MS = 48 * 60 * 60000;
 const scoreboard = createScoreboardPoller(updateLive, handleScoreboardError, refreshLiveStats);
@@ -47,6 +50,7 @@ let game = null;
 let liveGame = null;
 let matchupColors = null;
 let boxscore = null;
+let pregameStats = null;
 let rosters = null;
 let playByPlay = null;
 let playByPlayFresh = false;
@@ -85,14 +89,13 @@ const retryButton = document.querySelector("#game-retry");
 const shareButton = document.querySelector("#game-share");
 const scheduleLink = document.querySelector("#schedule-link");
 const modePicker = document.querySelector("#mode-picker");
-const manifestLink = document.querySelector("#app-manifest");
-const appleAppTitle = document.querySelector("meta[data-i18n-content=appName]");
 const madeShotsCheckbox = document.querySelector("#playbyplay-panel input");
 const tabs = document.querySelectorAll("#game-details .tab");
 const boxscoreTab = document.querySelector("[data-target=boxscore-panel]");
 const periodsHeading = document.querySelector("#periods-heading");
 const periodsEl = document.querySelector("#periods");
 const statsHeading = document.querySelector("#team-stats-heading");
+const statsNote = document.querySelector("#team-stats-note");
 const statsEl = document.querySelector("#team-stats");
 const teamsEl = document.querySelector("#teams");
 const playsEl = document.querySelector("#playbyplay");
@@ -107,22 +110,6 @@ const awayOddsName = oddsEl.querySelector(".odds-labels .away");
 const homeOddsName = oddsEl.querySelector(".odds-labels .home");
 const awayOddsBar = oddsEl.querySelector(".bar.away");
 const homeOddsBar = oddsEl.querySelector(".bar.home");
-
-function t(key, replacements = {}) {
-	let text = messages[MODES[mode].language][key] || messages.de[key] || key;
-	Object.entries(replacements).forEach(([name, value]) => {
-		text = text.split(`{${name}}`).join(String(value));
-	});
-	return text;
-}
-
-function getLocale() {
-	return LOCALES[MODES[mode].language];
-}
-
-function getTeamColorValue(code) {
-	return `var(--${LEAGUES[leagueId].colorPrefix}${code}, var(--neutral400))`;
-}
 
 function getCurrentGameState() {
 	return getGameState(game, { live: liveGame, boxscore, fromCache: scheduleFromCache });
@@ -155,6 +142,7 @@ function applyScheduleData(data) {
 		season !== activeSeason || selectedGame?.awayTeam.teamId !== game?.awayTeam.teamId ||
 		selectedGame?.homeTeam.teamId !== game?.homeTeam.teamId
 	) {
+		pregameStats = null;
 		rosters = null;
 	}
 	if (season !== activeSeason) {
@@ -201,41 +189,34 @@ async function loadSchedule() {
 	}
 }
 
-async function fetchPlayerRows(url, name) {
-	try {
-		const data = await fetchApi(url, { cache: "default" });
-		const { headers, rowSet } = data.resultSets.find((set) => set.name === name) ?? {};
-		if (!headers?.includes("PLAYER_ID") || !Array.isArray(rowSet)) {
-			throw new Error(`Invalid ${name} response`);
-		}
-		return rowSet.map((row) => Object.fromEntries(headers.map((field, index) => [field, row[index]])));
-	} catch (error) {
-		console.warn(`Could not load ${name}:`, error);
-		return null;
+async function loadPregameStats() {
+	const seasonType = gameId[2] === "1" ? "Pre Season" : gameId[2] === "4" ? "Playoffs" : "Regular Season";
+	const dashboards = [game.awayTeam, game.homeTeam].map((team) =>
+		loadTeamDashboard(team, leagueId, activeSeason, seasonType)
+	);
+	const request = { seasonType, dashboards, expires: Infinity, averages: pregameStats?.averages };
+	pregameStats = request;
+	rosters = null;
+	const [away, home] = await Promise.all(dashboards);
+	if (pregameStats !== request || !game) {
+		return;
 	}
-}
-
-async function loadTeamRoster(team, season, seasonType) {
-	const { teamId } = team;
-	if (!/^\d{10}$/.test(teamId)) {
-		return { team, players: [] };
+	request.expires = Date.now() + (away && home ? PREGAME_STATS_REFRESH_MS : REFRESH_INTERVAL_MS);
+	request.averages = away?.averages && home?.averages ? { away: away.averages, home: home.averages } : null;
+	const { current } = getCurrentGameState();
+	if (activeTab === "overview" && current.gameStatus === 1) {
+		renderActiveTab(current);
 	}
-	const [roster, stats] = await Promise.all([
-		fetchPlayerRows(getApiUrl(`/roster/${teamId}`, leagueId, { season }), "CommonTeamRoster"),
-		fetchPlayerRows(getApiUrl(`/players/${teamId}`, leagueId, { season, seasonType }), "PlayersSeasonTotals"),
-	]);
-	const byId = new Map(stats?.map((row) => [String(row.PLAYER_ID), row]));
-	const players = (roster ?? []).map((player) => ({ ...player, stats: byId.get(String(player.PLAYER_ID)) }))
-		.sort((a, b) => (b.stats?.PTS ?? -1) - (a.stats?.PTS ?? -1));
-	return { team, players, failed: !roster || !stats };
 }
 
 async function loadRosters() {
-	const seasonType = gameId[2] === "1" ? "Pre Season" : gameId[2] === "4" ? "Playoffs" : "Regular Season";
+	const { seasonType, dashboards } = pregameStats;
 	const request = { seasonType, teams: null };
 	rosters = request;
 	request.teams = await Promise.all(
-		[game.awayTeam, game.homeTeam].map((team) => loadTeamRoster(team, activeSeason, seasonType)),
+		[game.awayTeam, game.homeTeam].map((team, index) =>
+			loadTeamRoster(team, leagueId, activeSeason, seasonType, dashboards[index])
+		),
 	);
 	if (rosters !== request || !game || activeTab !== "boxscore") {
 		return;
@@ -328,7 +309,7 @@ function getStatsToLoad() {
 	}
 	// Live timeout labels need plays even when the play-by-play tab is hidden.
 	const needsPlays = activeTab === "playbyplay" || !getCurrentGameState().isFinal;
-	if (needsPlays && !isFinalPlayByPlay(playByPlay) && statsStatus.playbyplay !== "loading") {
+	if (needsPlays && !isFinalPlayByPlay(playByPlay?.game) && statsStatus.playbyplay !== "loading") {
 		feeds.push("playbyplay");
 	}
 	return feeds;
@@ -529,6 +510,11 @@ function showMessage(key, canRetry = false) {
 }
 
 function renderHeroTeam(element, team) {
+	if (isLeagueTeam(team.teamTricode, leagueId)) {
+		element.href = getDetailPageUrl("team", team.teamTricode, leagueId, mode);
+	} else {
+		element.removeAttribute("href");
+	}
 	const logo = element.querySelector(".team-logo");
 	setTeamLogo(logo, team.teamTricode, leagueId, matchupColors?.[team.teamTricode]?.hex);
 	logo.alt = `${team.teamCity} ${team.teamName}`;
@@ -545,8 +531,7 @@ function getGameTitle() {
 
 function renderBroadcastProviders() {
 	broadcastLinksEl.replaceChildren();
-	const { broadcastRegion, language } = MODES[mode];
-	const providers = getBroadcastLabels(game, broadcastRegion, language);
+	const providers = getBroadcastLabels(game, mode);
 	for (const provider of providers) {
 		const label = broadcastProviderTemplate.content.firstElementChild.cloneNode(true);
 		label.querySelector("span").textContent = provider;
@@ -566,7 +551,7 @@ function renderGameStatus(state) {
 		: scheduleFromCache
 		? ""
 		: live
-		? getLiveLabel(currentGame, t, playByPlayFresh ? playByPlay.game.actions : [])
+		? getLiveLabel(currentGame, playByPlayFresh ? playByPlay.game.actions : [])
 		: t("beforeTipoff");
 	scoreEl.textContent = status === 1
 		? postponed
@@ -591,11 +576,18 @@ function renderActiveTab(currentGame, updatedFeed) {
 	}
 	const data = showPlays ? playByPlay : boxscore;
 	const showRosters = pregame && activeTab === "boxscore";
-	if (showRosters && !rosters && !scheduleFromCache && canRefresh()) {
-		loadRosters();
+	if (pregame && !showPlays && !scheduleFromCache && canRefresh()) {
+		if (!pregameStats || Date.now() >= pregameStats.expires) {
+			loadPregameStats();
+		}
+		if (showRosters && !rosters) {
+			loadRosters();
+		}
 	}
+	const waitingForPregame = pregame && navigator.onLine &&
+		(!scheduleFromCache || warningEl.classList.contains("hidden"));
 	const loading = showRosters
-		? !rosters?.teams && navigator.onLine && (!scheduleFromCache || warningEl.classList.contains("hidden"))
+		? !rosters?.teams && waitingForPregame
 		: !pregame && !scheduleFromCache && !data && statsStatus[feed] !== "done";
 	detailsEl.classList.toggle("is-loading", loading);
 	if (loading) {
@@ -612,22 +604,32 @@ function renderActiveTab(currentGame, updatedFeed) {
 		if (!rosters?.teams) {
 			teamsEl.textContent = t("noRoster");
 		} else if (rosters.language !== MODES[mode].language) {
-			renderer.renderRosters(rosters.teams, activeSeason, rosters.seasonType);
+			renderRosters(teamsEl, rosters.teams, activeSeason, rosters.seasonType, leagueId);
 			rosters.language = MODES[mode].language;
 		}
 	} else if (activeTab === "boxscore") {
 		rosters = null;
 		if (boxscore) {
-			renderer.renderBoxscore({ game: boxscore });
+			renderer.renderBoxscore(boxscore);
 		} else {
 			teamsEl.textContent = t("noBoxscore");
 		}
 	} else {
-		[periodsHeading, periodsEl, statsHeading, statsEl].forEach((element) => {
-			element.classList.toggle("hidden", !pregame && !boxscore);
+		const overview = pregame ? currentGame : boxscore?.gameStatus === 1 ? null : boxscore;
+		[periodsHeading, periodsEl, statsHeading].forEach((element) => {
+			element.classList.toggle("hidden", !overview);
 		});
-		if (pregame || boxscore) {
-			renderer.renderOverview(pregame ? currentGame : boxscore);
+		const averages = pregame ? pregameStats?.averages : null;
+		statsNote.classList.toggle("hidden", !pregame);
+		statsEl.classList.toggle("hidden", pregame ? !averages : !overview);
+		if (pregame) {
+			const phase = pregameStats?.seasonType === "Pre Season" ? "Preseason" : pregameStats?.seasonType;
+			statsNote.textContent = averages
+				? t("rosterStats", { phase, season: activeSeason })
+				: t(averages === undefined && waitingForPregame ? "loading" : "noPlayerStats");
+		}
+		if (overview) {
+			renderer.renderOverview(overview, averages);
 		}
 		renderOdds();
 	}
@@ -650,8 +652,8 @@ function renderGame() {
 			detailsEl.style.setProperty(`--${LEAGUES[leagueId].colorPrefix}${code}`, color.hex);
 		}
 	}
-	heroEl.style.setProperty("--away-color", getTeamColorValue(game.awayTeam.teamTricode));
-	heroEl.style.setProperty("--home-color", getTeamColorValue(game.homeTeam.teamTricode));
+	heroEl.style.setProperty("--away-color", getTeamColorValue(game.awayTeam.teamTricode, leagueId));
+	heroEl.style.setProperty("--home-color", getTeamColorValue(game.homeTeam.teamTricode, leagueId));
 	renderGameStatus(state);
 	dateEl.textContent = validDate
 		? date.toLocaleString(getLocale(), {
@@ -673,7 +675,7 @@ function renderGame() {
 	boxscoreTab.dataset.i18n = status === 1 ? "rosters" : "boxscore";
 	boxscoreTab.textContent = t(boxscoreTab.dataset.i18n);
 	renderActiveTab(currentGame);
-	renderer.renderPreviousMatchups();
+	renderer.renderPreviousMatchups(game, scheduleGames);
 	renderRating();
 	clearTimeout(calendarTimer);
 	const calendarVisible = hasScheduledTipoff();
@@ -715,8 +717,8 @@ function renderOdds() {
 	homeOddsBar.textContent = `${homeProbability} %`;
 	awayOddsBar.style.width = `${awayProbability}%`;
 	homeOddsBar.style.width = `${homeProbability}%`;
-	awayOddsBar.style.setProperty("--team-color", getTeamColorValue(game.awayTeam.teamTricode));
-	homeOddsBar.style.setProperty("--team-color", getTeamColorValue(game.homeTeam.teamTricode));
+	awayOddsBar.style.setProperty("--team-color", getTeamColorValue(game.awayTeam.teamTricode, leagueId));
+	homeOddsBar.style.setProperty("--team-color", getTeamColorValue(game.homeTeam.teamTricode, leagueId));
 }
 
 function renderRating() {
@@ -734,18 +736,9 @@ function renderRating() {
 }
 
 function applyMode() {
-	const { language } = MODES[mode];
-	document.documentElement.lang = language;
-	modePicker.value = mode;
-	manifestLink.setAttribute("href", MANIFEST_BY_LANGUAGE[language]);
-	appleAppTitle.content = t("appName");
-
-	document.querySelectorAll("[data-i18n]").forEach((element) => {
-		element.textContent = t(element.dataset.i18n);
-	});
-	const url = new URL(globalThis.location.href);
-	url.search = new URLSearchParams({ id: gameId, league: leagueId, mode }).toString();
-	globalThis.history.replaceState(null, "", url);
+	applyPageMode(mode, modePicker);
+	const url = getDetailPageUrl("game", gameId, leagueId, mode);
+	globalThis.history.replaceState(null, "", url + globalThis.location.hash);
 	scheduleLink.href = `./?${new URLSearchParams({ league: leagueId, mode })}`;
 	if (game) {
 		renderGame();
@@ -757,9 +750,7 @@ function switchTab() {
 	if (hash && !["overview", "boxscore", "playbyplay"].includes(hash)) {
 		return;
 	}
-	const target = ["boxscore", "playbyplay"].includes(globalThis.location.hash.slice(1))
-		? globalThis.location.hash.slice(1)
-		: "overview";
+	const target = hash || "overview";
 	tabs.forEach((tab) => {
 		tab.classList.toggle("is-active", tab.dataset.target === `${target}-panel`);
 	});
@@ -778,11 +769,12 @@ function switchTab() {
 	}
 	activeTab = target;
 	if (target === "boxscore" && canRefresh() && !scheduleFromCache && rosters?.teams?.some((team) => team.failed)) {
+		pregameStats = null;
 		rosters = null;
 	}
 	if (game) {
 		const state = getCurrentGameState();
-		if (target === "playbyplay" && state.isFinal && !isFinalPlayByPlay(playByPlay)) {
+		if (target === "playbyplay" && state.isFinal && !isFinalPlayByPlay(playByPlay?.game)) {
 			loadGameStats();
 		}
 		renderActiveTab(state.current);
@@ -798,31 +790,19 @@ function init() {
 	const params = new URL(globalThis.location.href).searchParams;
 	gameId = params.get("id") || "";
 	leagueId = params.get("league") || "nba";
-	let storedMode = null;
+	mode = getInitialMode();
 	try {
-		storedMode = localStorage.getItem(MODE_STORAGE_KEY);
 		madeShotsCheckbox.checked = localStorage.getItem("nba-spielplan_pbp_madeShotsOnly") === "true";
 	} catch (error) {
 		console.warn("Game preferences could not be read:", error);
 	}
-	const preferredMode = params.get("mode") || storedMode;
-	mode = Object.hasOwn(MODES, preferredMode)
-		? preferredMode
-		: navigator.language?.toLowerCase().startsWith("de")
-		? "de"
-		: "en-us";
 	if (!/^\d{10}$/.test(gameId) || !Object.hasOwn(LEAGUES, leagueId)) {
 		leagueId = Object.hasOwn(LEAGUES, leagueId) ? leagueId : "nba";
 		applyMode();
 		showMessage("gameNotFound");
 		return;
 	}
-	renderer = createGameRenderer(detailsEl, {
-		t,
-		getTeamColorValue,
-		getScheduleGames: () => scheduleGames,
-		getLocale,
-	});
+	renderer = createGameRenderer(detailsEl, leagueId);
 	applyMode();
 	switchTab();
 	tabs.forEach((tab) => {
@@ -835,11 +815,7 @@ function init() {
 	globalThis.addEventListener("hashchange", switchTab);
 	modePicker.addEventListener("change", () => {
 		mode = modePicker.value;
-		try {
-			localStorage.setItem(MODE_STORAGE_KEY, mode);
-		} catch (error) {
-			console.warn("Game language could not be saved:", error);
-		}
+		saveMode(mode);
 		applyMode();
 		scheduleRefreshAt = 0;
 		scheduleTag = null;
@@ -856,7 +832,7 @@ function init() {
 		}
 	});
 	shareButton.addEventListener("click", () => {
-		shareGame(gameId, leagueId, mode, getGameTitle());
+		sharePage(getDetailPageUrl("game", gameId, leagueId, mode), getGameTitle());
 	});
 	calendarButton.addEventListener("click", () => {
 		if (!hasScheduledTipoff()) {

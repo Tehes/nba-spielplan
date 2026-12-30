@@ -2,7 +2,7 @@ import { LEAGUES } from "./game-shared.js";
 
 // Primary and alternative backgrounds used by the matchup color selection.
 // Visually reviewed UI thresholds, not standardized perceptual limits.
-export const SIMILARITY_DEFAULTS = {
+const SIMILARITY_DEFAULTS = {
 	hue: 45,
 	lightness: 0.30,
 	chroma: 0.04,
@@ -39,53 +39,28 @@ function getColorContrast(firstHex, secondHex) {
 	return (Math.max(...luminances) + 0.05) / (Math.min(...luminances) + 0.05);
 }
 
-export function compareMatchupColors(firstTeam, secondTeam) {
-	const teams = [firstTeam, secondTeam].sort((a, b) => a.code.localeCompare(b.code));
-	const colors = teams.map((team) => team.colors.map((hex) => ({ hex, lab: hexToOklab(hex) })));
-	const combinations = [];
-	for (let a = 0; a < colors[0].length; a++) {
-		for (let b = 0; b < colors[1].length; b++) {
-			combinations.push({
-				variants: [a, b],
-				distance: Math.hypot(...colors[0][a].lab.map((value, index) => value - colors[1][b].lab[index])),
-				contrast: getColorContrast(colors[0][a].hex, colors[1][b].hex),
-			});
+function selectAwayColor(primary, alternate, home) {
+	const settings = SIMILARITY_DEFAULTS;
+	const first = hexToOklab(primary);
+	const second = hexToOklab(home);
+	const neutral = [first, second].some((lab) => Math.hypot(lab[1], lab[2]) < settings.chroma);
+	if (neutral) {
+		// Neutral primary pairs need light-dark separation even if OKLab distance barely changes.
+		if (Math.abs(first[0] - second[0]) >= settings.lightness) {
+			return primary;
 		}
+		const improvement = getColorContrast(alternate, home) - getColorContrast(primary, home);
+		return improvement >= settings.contrastImprovement ? alternate : primary;
 	}
-	return { teams, colors, combinations };
-}
 
-export function compareAppearance(first, second, settings) {
-	const chroma = [first, second].map((lab) => Math.hypot(lab[1], lab[2]));
-	const hueReliable = chroma.every((value) => value >= settings.chroma);
 	const angles = [first, second].map((lab) => Math.atan2(lab[2], lab[1]) * 180 / Math.PI);
 	const angle = Math.abs(angles[0] - angles[1]);
-	const hue = hueReliable ? Math.min(angle, 360 - angle) : null;
-	const lightness = Math.abs(first[0] - second[0]);
-	// Different lightness must not hide similar hues; neutral colors have no reliable hue.
-	const similar = hue === null ? lightness < settings.lightness : hue < settings.hue;
-	return { chroma, hue, lightness, similar };
-}
-
-export function selectSimilarMatchup(result, homeCode, settings = SIMILARITY_DEFAULTS) {
-	for (const combination of result.combinations) {
-		combination.appearance = compareAppearance(
-			result.colors[0][combination.variants[0]].lab,
-			result.colors[1][combination.variants[1]].lab,
-			settings,
-		);
+	if (Math.min(angle, 360 - angle) >= settings.hue) {
+		return primary;
 	}
-	const homeIndex = result.teams.findIndex((team) => team.code === homeCode);
-	const primary = result.combinations[0];
-	const alternative = result.combinations.find((combination) =>
-		combination.variants[homeIndex] === 0 && combination.variants[1 - homeIndex] === 1
-	);
-	// Neutral primary pairs need light-dark separation even when overall OKLab distance barely changes.
-	const neutral = primary.appearance.hue === null;
-	const improvement = neutral ? alternative.contrast - primary.contrast : alternative.distance - primary.distance;
-	const minimum = neutral ? settings.contrastImprovement : settings.improvement;
-	result.chosen = primary.appearance.similar && improvement > 0 && improvement >= minimum ? alternative : primary;
-	return result;
+	const distance = (lab) => Math.hypot(...lab.map((value, index) => value - second[index]));
+	const improvement = distance(hexToOklab(alternate)) - distance(first);
+	return improvement >= settings.improvement ? alternate : primary;
 }
 
 function getPalette(leagueId) {
@@ -118,9 +93,22 @@ function getPalette(leagueId) {
 	return teamColors[leagueId];
 }
 
-export function getTeamColorPairs(leagueId = "nba") {
-	return Object.entries(getPalette(leagueId)).sort(([a], [b]) => a.localeCompare(b))
-		.map(([code, colors]) => ({ code, colors: [...colors] }));
+export function isLeagueTeam(code, leagueId) {
+	return Object.hasOwn(getPalette(leagueId), code);
+}
+
+export function getJerseyNumberColor(code, leagueId) {
+	const primary = getTeamColors(code, leagueId)?.[0];
+	return primary && getColorContrast(primary, "#FFFFFF") < 3 ? "var(--neutral800)" : "var(--neutral-white)";
+}
+
+export function getTeamColors(code, leagueId) {
+	return getPalette(leagueId)[code];
+}
+
+export function getTeamColorValue(code, leagueId, fallback = "var(--neutral400)") {
+	const property = `--${LEAGUES[leagueId].colorPrefix}${code}`;
+	return fallback ? `var(${property}, ${fallback})` : `var(${property})`;
 }
 
 export function getMatchupColors(awayCode, homeCode, leagueId = "nba") {
@@ -128,12 +116,10 @@ export function getMatchupColors(awayCode, homeCode, leagueId = "nba") {
 	if (!palette || awayCode === homeCode || ![awayCode, homeCode].every((code) => Object.hasOwn(palette, code))) {
 		return null;
 	}
-	const result = compareMatchupColors(
-		{ code: awayCode, colors: palette[awayCode] },
-		{ code: homeCode, colors: palette[homeCode] },
-	);
-	selectSimilarMatchup(result, homeCode);
-	return Object.fromEntries(
-		result.teams.map((team, index) => [team.code, result.colors[index][result.chosen.variants[index]]]),
-	);
+	const [primary, alternate] = palette[awayCode];
+	const [home] = palette[homeCode];
+	return {
+		[awayCode]: { hex: selectAwayColor(primary, alternate, home) },
+		[homeCode]: { hex: home },
+	};
 }
