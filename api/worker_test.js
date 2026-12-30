@@ -551,6 +551,27 @@ Deno.test("Team stats share one active-season snapshot, keep official ranks and 
 		assert(unchanged.status === 304 && calls.length === before + 2 && tasks.length === 0, "Weekly recheck");
 	}));
 
+Deno.test("Team stats recover game counts from a cached schedule predating the counters", () =>
+	withLeague(async ({ state, storage, calls, finish, tasks, advance }) => {
+		advance(0);
+		publicationFixture();
+		teamStatsFixture();
+		await state.getSchedule("1");
+		await finish();
+		const timing = storage.kv.get("timing");
+		delete timing.gamesPlayed;
+		storage.kv.put("timing", timing);
+		state.observeFinals([game]);
+		advance(10 * 60000);
+		const before = calls.length;
+		const response = await request("/teamstats");
+		assert((await response.json()).teamCount === 2, "Cached regular-season results ignored");
+		const updated = storage.kv.get("timing");
+		assert(updated.gamesPlayed[team + ":Regular Season"] === 2, "Missing pending final or counted cup game");
+		assert(storage.kv.get("teamstats").expires === Date.now() + 20 * 60000, "Publication deadline moved");
+		assert(calls.length === before + 1 && tasks.length === 0, "Reloaded schedule or started ratings work");
+	}));
+
 Deno.test("WNBA team stats wait for a regular-season final and retry an empty publication", () =>
 	withLeague(async ({ state, storage, calls, advance, finish }) => {
 		advance(0);

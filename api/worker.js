@@ -1048,10 +1048,26 @@ export class LeagueState extends DurableObject {
 	async getTeamStats() {
 		const kv = this.ctx.storage.kv;
 		const season = kv.get("season") ?? null;
-		const timing = kv.get("timing");
+		let timing = kv.get("timing");
 		const league = this.league;
 		const seasonType = "Regular Season";
 		const browserTtl = PLAYER_HTTP_TTL_SECONDS * 1000;
+		// Older schedules can remain valid until the next game without per-team counts.
+		if (timing?.season === season && !timing.gamesPlayed) {
+			const entry = kv.get(`schedule:${timing.regionCode}`);
+			if (entry?.season === season) {
+				const schedule = await readStoredSchedule(entry);
+				// A schedule refresh or live final may have arrived during decompression.
+				timing = kv.get("timing");
+				if (timing?.season === season && !timing.gamesPlayed) {
+					timing.gamesPlayed = getSeasonContext(schedule).gamesPlayed;
+					for (const id of timing.pending) {
+						countTeamGame(timing.gamesPlayed, id, timing.openGames[id]);
+					}
+					kv.put("timing", timing);
+				}
+			}
+		}
 		// The schedule establishes the season. A stats request alone must never wake the schedule or ratings feeds.
 		const phaseKeys = Object.keys(timing?.gamesPlayed ?? {});
 		if (timing?.season !== season || !phaseKeys.some((key) => key.endsWith(`:${seasonType}`))) {

@@ -65,8 +65,10 @@ the next request. The browser keeps its last successful copy.
 `GET /teamstats` returns the active NBA season by default. Use
 `GET /teamstats?league=wnba` for the WNBA. As with standings, clients can
 include `season` in the URL for their offline cache. The stored schedule
-determines the response season. This route never loads the schedule or
-starts a ratings batch.
+determines the response season. If the stored schedule predates per-team
+game counts, the Worker reconstructs them once from that snapshot and any
+pending finals. This route never fetches a schedule from upstream or starts
+a ratings batch.
 
 The response contains `league`, `season`, `seasonType` ("Regular Season"),
 `teamCount` and `teams`, keyed by team ID. Each team with at least one game

@@ -55,6 +55,12 @@ async function checkLeague(league) {
 	const scoreboard = await check("/scoreboard" + query);
 	const standings = await check("/standings" + query);
 	const stats = await check("/teamstats" + query);
+	// A team's first result may still be awaiting publication.
+	for (const team of [...standings.east, ...standings.west]) {
+		if (team.wins + team.losses > 1 && !stats.teams[team.teamId]) {
+			throw new Error(`Missing ${league} team stats for ${team.teamTricode}`);
+		}
+	}
 	const playoff = await check("/playoffbracket" + query);
 	const top = await check("/top-excitement" + query + "&limit=10");
 	if (
