@@ -88,7 +88,9 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     schedules, standings and brackets.
 
 - **Team pages**
-  - Open a team from the standings, the team filter or either logo on a game page.
+  - Select a logo at the top of the schedule to open a team page. If the teams don't all fit
+    in one row, scroll through them or choose **Show all** to see them in a grid.
+  - You can also open a team from the standings, the team filter or either logo on a game page.
     A link like `team.html?id=BOS&league=nba&mode=de` always follows the active season.
   - Overview shows home and away records and the regular-season leaders in points, rebounds
     and assists per game. The next game and five recent results appear below the stats.

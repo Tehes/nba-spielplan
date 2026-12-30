@@ -42,7 +42,7 @@
 
 <body>
 	<div id="container">
-		<main>
+		<header>
 			<div class="top-menu">
 				<nav id="league-tabs" class="league-tabs">
 					<button type="button" class="tab is-active" data-league="nba">NBA</button>
@@ -54,6 +54,15 @@
 					<option value="en">🌐 EN</option>
 				</select>
 			</div>
+			<nav id="team-nav" class="hidden">
+				<div class="section-head">
+					<h3>Teams</h3>
+					<button type="button" id="toggle-teams" class="hidden"></button>
+				</div>
+				<div id="team-list"></div>
+			</nav>
+		</header>
+		<main>
 			<div class="section-head">
 				<h3 data-i18n="seasonProgress">Saisonfortschritt</h3>
 			</div>
@@ -305,6 +314,9 @@
 					height="24" alt="Github Logo"></a></div>
 	</footer>
 	<!-- TEMPLATES -->
+	<template id="template-team-link">
+		<a><img alt=""><span></span></a>
+	</template>
 	<template id="template-empty-today">
 		<div class="empty-state">
 			<div class="empty-state-body">

@@ -33,6 +33,7 @@ import {
 import { getDetailPageUrl } from "./game-links.js";
 import { createGameCard, getGameLabel, setCardText, updateCardTeams } from "./game-card.js";
 import { getMatchupColors, getTeamColorValue, isLeagueTeam } from "./game-colors.js";
+import { setTeamLogo } from "./team-logos.js";
 import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-config.js";
 import { initServiceWorker } from "./service-worker-manager.js";
 
@@ -103,6 +104,10 @@ const progressValue = document.querySelector("#progress-value");
 const requestWarningEl = document.querySelector("#request-warning");
 const modePicker = document.querySelector("#mode-picker");
 const leagueTabs = document.querySelectorAll("#league-tabs .tab");
+const teamNav = document.querySelector("#team-nav");
+const teamList = document.querySelector("#team-list");
+const teamListToggle = document.querySelector("#toggle-teams");
+const teamLinkTemplate = document.querySelector("#template-team-link");
 const standingsOverall = document.querySelector("#overall table");
 const standingsEast = document.querySelector("#east table");
 const standingsWest = document.querySelector("#west table");
@@ -1215,18 +1220,16 @@ function updateBroadcasterPicker() {
 	updateBroadcasterSummary();
 }
 
-function getTeamsForPicker() {
+function getTeams() {
 	const teams = new Map();
 	const addTeam = (team) => {
 		if (!team?.teamTricode) {
 			return;
 		}
 
-		teams.set(team.teamTricode, {
-			teamTricode: team.teamTricode,
-			teamCity: team.teamCity || "",
-			teamName: team.teamName || "",
-		});
+		const code = team.teamTricode;
+		const name = `${team.teamCity || ""} ${team.teamName || ""}`.trim() || code;
+		teams.set(code, { code, name });
 	};
 
 	standings?.east.forEach(addTeam);
@@ -1239,11 +1242,51 @@ function getTeamsForPicker() {
 		});
 	}
 
-	return Array.from(teams.values()).sort((a, b) => {
-		const aName = `${a.teamCity} ${a.teamName}`.trim() || a.teamTricode;
-		const bName = `${b.teamCity} ${b.teamName}`.trim() || b.teamTricode;
-		return aName.localeCompare(bName);
+	return Array.from(teams.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function updateTeamScroll() {
+	teamList.classList.toggle("has-more", teamList.scrollWidth - teamList.clientWidth - teamList.scrollLeft > 1);
+}
+
+function updateTeamListLayout() {
+	const multipleRows = teamList.firstElementChild?.offsetTop !== teamList.lastElementChild?.offsetTop;
+	const canToggle = multipleRows || teamList.scrollWidth > teamList.clientWidth;
+	if (!canToggle) {
+		teamList.classList.remove("is-expanded");
+	}
+	teamListToggle.classList.toggle("hidden", !canToggle);
+	teamListToggle.textContent = t(teamList.classList.contains("is-expanded") ? "showFewerTeams" : "showAllTeams");
+	updateTeamScroll();
+}
+
+function renderTeamNavigation(teams) {
+	const leagueTeams = teams.filter(({ code }) => isLeagueTeam(code, currentLeague));
+	// Keep focus and scroll position when a standings refresh only changes records.
+	if (
+		leagueTeams.length === teamList.childElementCount &&
+		leagueTeams.every(({ code, name }, index) =>
+			teamList.children[index].textContent === code && teamList.children[index].title === name
+		)
+	) {
+		return;
+	}
+
+	const links = leagueTeams.map(({ code, name }) => {
+		const link = teamLinkTemplate.content.firstElementChild.cloneNode(true);
+		link.href = getDetailPageUrl("team", code, currentLeague, currentMode);
+		link.title = name;
+		link.style.setProperty("--team-color", getTeamColorValue(code, currentLeague));
+		link.querySelector("span").textContent = code;
+		const logo = link.querySelector("img");
+		logo.alt = name;
+		setTeamLogo(logo, code, currentLeague);
+		return link;
 	});
+	teamList.replaceChildren(...links);
+	teamNav.classList.toggle("hidden", !links.length);
+	teamList.scrollLeft = 0;
+	updateTeamListLayout();
 }
 
 function updateTeamPicker() {
@@ -1252,7 +1295,7 @@ function updateTeamPicker() {
 	}
 
 	const selectedTeam = teamPicker.value;
-	const teams = getTeamsForPicker();
+	const teams = getTeams();
 	teamPicker.replaceChildren();
 
 	const allOption = document.createElement("option");
@@ -1260,17 +1303,18 @@ function updateTeamPicker() {
 	allOption.textContent = t("allTeams");
 	teamPicker.appendChild(allOption);
 
-	teams.forEach((team) => {
+	teams.forEach(({ code, name }) => {
 		const option = document.createElement("option");
-		option.value = team.teamTricode;
-		option.textContent = `${team.teamCity} ${team.teamName}`.trim() || team.teamTricode;
+		option.value = code;
+		option.textContent = name;
 		teamPicker.appendChild(option);
 	});
 
-	if (teams.some((team) => team.teamTricode === selectedTeam)) {
+	if (teams.some(({ code }) => code === selectedTeam)) {
 		teamPicker.value = selectedTeam;
 	}
 	updateTeamLink();
+	renderTeamNavigation(teams);
 }
 
 function updateTeamLink() {
@@ -1697,6 +1741,9 @@ function handleScheduleData(json, fromCache = true) {
 
 	prepareGameData();
 	updateBroadcasterPicker();
+	if (!standings) {
+		updateTeamPicker();
+	}
 	setProgressBar();
 	renderTodaysGames();
 	renderMoreGames();
@@ -1885,6 +1932,12 @@ function init() {
 			setLeague(tab.dataset.league);
 		});
 	});
+	teamListToggle.addEventListener("click", () => {
+		teamList.classList.toggle("is-expanded");
+		updateTeamListLayout();
+	});
+	teamList.addEventListener("scroll", updateTeamScroll);
+	new ResizeObserver(updateTeamListLayout).observe(teamList);
 	checkboxConferenceStandings.addEventListener("change", () => {
 		showConferenceStandings = checkboxConferenceStandings.checked;
 		storeStandingsViewPreference("showConferenceStandings", showConferenceStandings);

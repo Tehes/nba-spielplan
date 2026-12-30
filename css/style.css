@@ -83,12 +83,18 @@ body {
 }
 
 #container {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 800px) clamp(200px, 91vw - 800px, 400px);
     justify-content: center;
     column-gap: 3vw;
     padding: 0 3vw;
     width: 100vw;
     max-width: 100%;
+}
+
+#container>header {
+    grid-column: 1 / -1;
+    margin-bottom: 6px;
 }
 
 main {
@@ -242,7 +248,7 @@ NAVIGATION
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 16px;
-    margin: 10px 0 20px 0;
+    margin: 10px 0 13px;
 }
 
 .league-tabs,
@@ -360,6 +366,82 @@ NAVIGATION
 
 .game-page #game-details .tab:disabled {
     cursor: default;
+}
+
+/*
+-------------------------------------------------------------------
+TEAM NAVIGATION
+-------------------------------------------------------------------
+*/
+
+#team-nav {
+    container: team-nav / inline-size;
+}
+
+#team-nav .section-head {
+    justify-content: space-between;
+    margin: 0 0 7px;
+}
+
+#toggle-teams {
+    padding: 0;
+    border: none;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.88rem;
+    font-weight: 500;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+
+#team-list {
+    --logo-size: 46px;
+    --logo-padding: 6px;
+    display: flex;
+    justify-content: space-between;
+    gap: 10px 11px;
+    padding: 1px 0 2px;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+}
+
+#team-list.has-more {
+    mask-image: linear-gradient(to left, transparent, black 1.65rem);
+}
+
+#team-list.is-expanded {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(var(--logo-size), 1fr));
+}
+
+#team-list a {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    scroll-snap-align: start;
+    font-size: 0.8rem;
+    line-height: 1.2;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+#team-list img {
+    width: var(--logo-size);
+    height: var(--logo-size);
+    padding: var(--logo-padding);
+    object-fit: contain;
+    border-radius: 50%;
+    background-color: var(--team-color);
+}
+
+@container team-nav (min-width: 900px) {
+    #team-list.is-expanded {
+        grid-template-columns: repeat(15, 1fr);
+    }
 }
 
 /*
@@ -507,6 +589,7 @@ button.action-link {
     display: block;
 }
 
+#team-list a:hover,
 .standings a:hover,
 .game-page a.hero-team[href]:hover .team-name,
 .team-page .roster button:hover {
@@ -1275,12 +1358,6 @@ PLAYOFFS AND NBA CUP
 STANDINGS
 -------------------------------------------------------------------
 */
-
-#tables {
-    width: calc(91vw - 800px);
-    min-width: 200px;
-    max-width: 400px;
-}
 
 #tables>div,
 .conference-standings,
@@ -2270,6 +2347,13 @@ MEDIA QUERIES
     }
 }
 
+@media (any-pointer: fine) {
+    #team-list {
+        scrollbar-width: thin;
+        scrollbar-color: var(--progress-foreground) transparent;
+    }
+}
+
 @media (display-mode: standalone) {
     /* Add app-specific styles for standalone mode as needed. */
 }
@@ -2282,10 +2366,12 @@ MEDIA QUERIES
 }
 
 @media (max-width: 1024px) {
-    body>div {
-        flex-direction: column;
-        align-items: center;
-        justify-content: flex-start;
+    #container {
+        grid-template-columns: minmax(0, 800px);
+    }
+
+    #container>header {
+        margin-bottom: 0;
     }
 
     .jump-link {
@@ -2293,8 +2379,6 @@ MEDIA QUERIES
     }
 
     #tables {
-        width: 100%;
-        max-width: 800px;
         margin-bottom: 30px;
     }
 
