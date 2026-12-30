@@ -9,6 +9,7 @@ const SIMILARITY_DEFAULTS = {
 	improvement: 0.04,
 	contrastImprovement: 0.5,
 };
+const CHART_MIN_CONTRAST = 3;
 const teamColors = {};
 
 function hexToLinearRgb(hex) {
@@ -111,12 +112,20 @@ export function getTeamChartColor(code, leagueId, card, track) {
 	// Both the chart line and the bars must stand out against their backgrounds.
 	const minimumContrast = (color) => Math.min(getColorContrast(color, card), getColorContrast(color, track));
 	const primaryContrast = minimumContrast(primary);
-	if (primaryContrast >= 3) {
+	if (primaryContrast >= CHART_MIN_CONTRAST) {
 		return primary;
 	}
 	const alternateContrast = minimumContrast(alternate);
-	if (alternateContrast >= 3) {
+	if (alternateContrast >= CHART_MIN_CONTRAST) {
 		return alternate;
+	}
+
+	// Keep chart accents out of the two-color matchup and logo palette.
+	const property = `--${LEAGUES[leagueId].colorPrefix}${code}-accent`;
+	const accent = getComputedStyle(document.documentElement).getPropertyValue(property).trim().toUpperCase();
+	const accentContrast = /^#[0-9A-F]{6}$/.test(accent) ? minimumContrast(accent) : 0;
+	if (accentContrast >= CHART_MIN_CONTRAST) {
+		return accent;
 	}
 
 	// At low contrast, a saturated team color can still stand out clearly against gray.
@@ -125,7 +134,20 @@ export function getTeamChartColor(code, leagueId, card, track) {
 		const [l, a, b] = hexToOklab(color);
 		return Math.min(...backgrounds.map(([x, y, z]) => Math.hypot(l - x, a - y, b - z)));
 	};
-	const difference = minimumDistance(alternate) - minimumDistance(primary);
+	const primaryDistance = minimumDistance(primary);
+	const alternateDistance = minimumDistance(alternate);
+	const contrastGain = accentContrast - Math.max(primaryContrast, alternateContrast);
+	if (contrastGain > 0) {
+		const distanceGain = minimumDistance(accent) - Math.max(primaryDistance, alternateDistance);
+		// When OKLab distances are close, let a clear contrast gain break the tie.
+		if (
+			distanceGain >= SIMILARITY_DEFAULTS.improvement ||
+			(distanceGain > -SIMILARITY_DEFAULTS.improvement && contrastGain >= SIMILARITY_DEFAULTS.contrastImprovement)
+		) {
+			return accent;
+		}
+	}
+	const difference = alternateDistance - primaryDistance;
 	if (Math.abs(difference) >= SIMILARITY_DEFAULTS.improvement) {
 		return difference > 0 ? alternate : primary;
 	}

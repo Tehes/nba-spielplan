@@ -2101,8 +2101,8 @@ TEAM PAGE
 #team-record dd::after {
     content: "";
     display: block;
-    height: 4px;
-    margin-top: 8px;
+    height: 6px;
+    margin-top: 6px;
     border-radius: var(--card-corners);
     background: linear-gradient(to right, var(--chart-color) var(--win-share), var(--progress-background) var(--win-share));
 }
@@ -2317,7 +2317,7 @@ TEAM PAGE
 }
 
 #season-stats .rank-bar {
-    height: 4px;
+    height: 6px;
     border-radius: var(--card-corners);
     background: linear-gradient(to right, var(--chart-color) var(--rank-share, 0%), var(--progress-background) var(--rank-share, 0%));
 }
