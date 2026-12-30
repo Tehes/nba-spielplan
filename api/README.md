@@ -12,7 +12,7 @@ The service only accepts feed URLs from the Worker for the NBA and WNBA CDNs,
 the NBA stats host and both LockerVision hosts. Concurrent reads of the same URL share one request.
 The container can stop after 90 seconds of inactivity.
 
-The Worker normalizes standings and odds, handles missing brackets and
+The Worker normalizes standings, team statistics and odds, handles missing brackets and
 bundles [team data](../data/teams.json) and the [rating module](../js/excitement.js).
 
 ## Shared feed cache
@@ -28,6 +28,7 @@ expired data can start the container. There are no scheduled container starts.
 | Schedule still missing a reported final or past the game window | After one minute |
 | Standings and brackets | At the schedule deadline or when the schedule's final count changes, including unpublished brackets (403, 404 or empty series) |
 | Standings missing a regular-season result | After at most five minutes while the publication window is open |
+| Team statistics | After seven days or 30 minutes after the first outstanding regular-season final, whichever comes first |
 
 For two hours after first observing a final, the Worker checks that published
 records include the completed games for each team. A live regular-season final
@@ -58,6 +59,45 @@ If a refresh fails, the Worker can reuse a same-season snapshot for up to
 24 hours after expiry. This also covers a temporary drop in the number of
 finals for that region. The Worker sets `X-Feed-Stale: 1` and retries on
 the next request. The browser keeps its last successful copy.
+
+### Regular-season team statistics
+
+`GET /teamstats` returns the active NBA season by default. Use
+`GET /teamstats?league=wnba` for the WNBA. As with standings, clients can
+include `season` in the URL for their offline cache. The stored schedule
+determines the response season. This route never loads the schedule or
+starts a ratings batch.
+
+The response contains `league`, `season`, `seasonType` ("Regular Season"),
+`teamCount` and `teams`, keyed by team ID. Each team with at least one game
+has `gp`, `values` and `ranks`. Both maps share twelve keys.
+
+- `PTS`, `REB`, `AST`, `STL`, `BLK`, `TOV`, `FG_PCT`, `FG3_PCT`
+- `FGM`, `FG3M`, `FTM`, `PF` for the pregame comparison
+
+Shooting percentages are fractions. Other values are per-game averages.
+Ranks come directly from the corresponding `_RANK` fields, including ties
+and the official turnover ranking. Missing individual fields are `null`.
+Before the schedule establishes a season, `season` is `null`. Until a
+regular-season final is known, the Worker returns an empty `teams` object
+and `teamCount: 0` without contacting the container.
+
+One request to `stats.nba.com/stats/leaguedashteamstats` covers the entire
+league (`LeagueID=00` or `10`, `TeamID=0`, `MeasureType=Base`, `PerMode=PerGame`,
+`Rank=N`). After the first known final, a cache miss can load this snapshot immediately.
+New regular-season finals shorten its lifetime only for games still missing
+from the published counts. A later final cannot postpone an earlier deadline.
+Preseason, Cup finals, play-in and playoff results leave this cache alone.
+
+After each fetch, the Worker compares every expected regular-season game
+count with `GP`, including teams still absent from the response. A team
+behind schedule gets its first check 30 minutes after the observed final,
+then another check every 30 minutes on demand until the two-hour window
+ends. A remaining gap limits the next wait to one day. The seven-day
+lifetime resumes when all counts catch up. A drop in previously published
+games uses the same 24-hour stale fallback as a failed refresh.
+The browser's `X-Refresh-After` is capped at 15 minutes on both 200 and
+304 responses. Revalidating an unexpired snapshot never starts the container.
 
 ### Pregame odds
 
@@ -226,7 +266,7 @@ Top 10. Background batches replace them using any unexpired
 play-by-play. The Top 10 can be incomplete until those batches finish.
 
 The Worker checks the active season whenever it fetches a schedule.
-The stored season survives restarts. Apart from `/fetch-excitement`, requests
+The stored season survives restarts. Apart from `/fetch-excitement` and `/teamstats`, requests
 that need a season can fetch a schedule if the season is missing. A new
 season becomes active once its schedule contains a game with an ID and a
 valid start time.
@@ -275,8 +315,8 @@ deno test --no-lock --node-modules-dir=none --import-map=api/test-imports.json -
 
 Run the checks from the repository root. Health checks alone do not start
 the container. Schedule and game feed requests can also fill in missing ratings.
-The live checks include both leagues, known
-LockerVision games, profile result sets, CORS and conditional replay requests.
+The live checks include team statistics for both leagues, known LockerVision
+games, profile result sets, CORS and conditional replay requests.
 
 ```sh
 deno run --no-lock --allow-net=nba-spielplan.tehes.workers.dev api/check-worker.js

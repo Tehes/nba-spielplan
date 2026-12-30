@@ -54,12 +54,16 @@ async function checkLeague(league) {
 	const usSchedule = await check("/schedule" + query + "&region=us");
 	const scoreboard = await check("/scoreboard" + query);
 	const standings = await check("/standings" + query);
+	const stats = await check("/teamstats" + query);
 	const playoff = await check("/playoffbracket" + query);
 	const top = await check("/top-excitement" + query + "&limit=10");
 	if (
 		!Array.isArray(schedule.leagueSchedule.gameDates) || !Array.isArray(usSchedule.leagueSchedule.gameDates) ||
 		!Array.isArray(scoreboard.scoreboard.games) ||
 		!standings.east.length || !standings.west.length ||
+		stats.league !== league || stats.season !== standings.season || stats.seasonType !== "Regular Season" ||
+		stats.teamCount !== Object.keys(stats.teams).length ||
+		Object.values(stats.teams).some((team) => !(team.gp > 0) || !("PTS" in team.values) || !("TOV" in team.ranks)) ||
 		(league === "nba" && Object.keys(standings.divisions).length !== 6) ||
 		!top.season || top.league !== league || top.season !== standings.season || top.season !== playoff.season ||
 		top.ratingVersion !== EXCITEMENT_VERSION || top.items.length !== Math.min(top.cachedCount, 10)

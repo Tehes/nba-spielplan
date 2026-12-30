@@ -78,6 +78,7 @@ const PLAYER_HTTP_TTL_SECONDS = 15 * 60;
 const STANDINGS_RETRY_MS = 5 * 60 * 1000;
 const PUBLICATION_WINDOW_MS = 2 * HOUR_MS;
 const GAME_PHASES = { 1: "Pre Season", 2: "Regular Season", 4: "Playoffs" };
+const TEAM_STATS = ["PTS", "REB", "AST", "STL", "BLK", "TOV", "FG_PCT", "FG3_PCT", "FGM", "FG3M", "FTM", "PF"];
 
 const teams = JSON.parse(teamsJson);
 
@@ -514,8 +515,7 @@ function selectTopExcitementBatch(eligibleGames, cachedGameIds, now = new Date()
 		.slice(0, TOP_EXCITEMENT_BATCH_SIZE);
 }
 
-// === Hoops Replay ===
-function getProfileUrl(league, { kind, id, season, seasonType }) {
+function getStatsUrl(league, { kind, id, season, seasonType }) {
 	const params = new URLSearchParams({ LeagueID: league.leagueId, Season: season, TeamID: id });
 	if (kind === "roster") {
 		return `https://stats.nba.com/stats/commonteamroster?${params}`;
@@ -529,9 +529,20 @@ function getProfileUrl(league, { kind, id, season, seasonType }) {
 	for (const [key, value] of Object.entries(filters)) {
 		params.set(key, value);
 	}
+	if (kind === "teamstats") {
+		for (const key of [
+			"Conference", "Division", "GameScope", "Height", "PlayerExperience", "PlayerPosition", "StarterBench",
+		]) {
+			params.set(key, "");
+		}
+		params.set("TwoWay", "0");
+		params.sort();
+		return `https://stats.nba.com/stats/leaguedashteamstats?${params}`;
+	}
 	return `https://stats.nba.com/stats/teamplayerdashboard?${params}`;
 }
 
+// === Hoops Replay ===
 function normalizeUniform(uniform) {
 	if (
 		!Number.isSafeInteger(uniform?.teamId) || !/^\d{10}$/.test(String(uniform.teamId)) ||
@@ -693,7 +704,9 @@ export class LeagueState extends DurableObject {
 	// Store feed data only. CORS headers belong to the individual caller.
 	async #cachedFeed(key, season, load) {
 		const kv = this.ctx.storage.kv;
-		const finals = kv.get("finals");
+		// League averages have their own publication deadlines and never trigger ratings backfill.
+		const scheduleBound = key !== "teamstats";
+		const finals = scheduleBound ? kv.get("finals") : null;
 		const pendingKey = `${key}:${season}:${finals}`;
 		if (this.pendingFeeds.has(pendingKey)) {
 			return this.pendingFeeds.get(pendingKey);
@@ -711,10 +724,15 @@ export class LeagueState extends DurableObject {
 		const pending = load(previous).then(({ gzipBody, ...entry }) => {
 			// A game may have finished while standings or brackets were in flight.
 			entry.finals ??= finals;
-			if (entry.season === kv.get("season") && entry.finals === kv.get("finals") && entry.expires > Date.now()) {
+			if (
+				entry.season === kv.get("season") && (!scheduleBound || entry.finals === kv.get("finals")) &&
+				entry.expires > Date.now()
+			) {
 				// Share the fresh body with waiting callers without decompressing it again.
 				kv.put(key, gzipBody ? { ...entry, body: gzipBody, encoding: "gzip" } : entry);
-				this.#queueBackfill();
+				if (scheduleBound) {
+					this.#queueBackfill();
+				}
 			}
 			return entry;
 		}).catch((error) => {
@@ -785,11 +803,11 @@ export class LeagueState extends DurableObject {
 					timing.playerFinals[game.gameId] = now;
 					continue;
 				}
-				this.#recordPlayerFinal(timing, game.gameId, [game.awayTeam?.teamId, game.homeTeam?.teamId]);
+				this.#recordStatsFinal(timing, game.gameId, [game.awayTeam?.teamId, game.homeTeam?.teamId]);
 			}
 			for (const id of pending) {
 				countTeamGame(timing.gamesPlayed, id, openGames[id]);
-				this.#recordPlayerFinal(timing, id, openGames[id]);
+				this.#recordStatsFinal(timing, id, openGames[id]);
 			}
 			kv.put("timing", timing);
 			return { season, finals: context.finals, expires, body, etag, gzipBody };
@@ -819,7 +837,7 @@ export class LeagueState extends DurableObject {
 			for (const id of added) {
 				if (timing.openGames?.[id]) {
 					countTeamGame(timing.gamesPlayed, id, timing.openGames[id]);
-					this.#recordPlayerFinal(timing, id, timing.openGames[id]);
+					this.#recordStatsFinal(timing, id, timing.openGames[id]);
 				}
 			}
 			timing.pending.push(...added);
@@ -836,7 +854,7 @@ export class LeagueState extends DurableObject {
 		}
 	}
 
-	#recordPlayerFinal(timing, gameId, teamIds) {
+	#recordStatsFinal(timing, gameId, teamIds) {
 		// Live feeds and both schedule regions can report the same result at different times.
 		if (timing.playerFinals[gameId] || !teamIds.every((id) => /^\d{10}$/.test(id))) {
 			return;
@@ -844,10 +862,21 @@ export class LeagueState extends DurableObject {
 		const now = Date.now();
 		timing.playerFinals[gameId] = now;
 		// The third digit identifies the phase in both leagues. Cup and play-in use regular season profiles.
-		const seasonType = GAME_PHASES[gameId[2]] ?? "Regular Season";
+		const phase = GAME_PHASES[gameId[2]];
+		const seasonType = phase ?? "Regular Season";
 		const refreshAt = now + PLAYER_REFRESH_DELAY_MS;
 		for (const id of teamIds) {
 			timing.playerRefresh[`${id}:${seasonType}`] = refreshAt;
+		}
+		if (phase === "Regular Season") {
+			const kv = this.ctx.storage.kv;
+			const stats = kv.get("teamstats");
+			if (
+				stats && stats.season === timing.season && stats.expires > refreshAt &&
+				teamIds.some((id) => (stats.payload.teams[id]?.gp ?? 0) < timing.gamesPlayed[`${id}:Regular Season`])
+			) {
+				kv.put("teamstats", { ...stats, expires: refreshAt });
+			}
 		}
 		this.sql.exec(
 			`UPDATE replayFeeds SET expires = ? WHERE kind = 'players' AND id IN (?, ?) AND season = ?
@@ -942,7 +971,7 @@ export class LeagueState extends DurableObject {
 		const uniforms = kind === "uniforms";
 		const url = uniforms
 			? `https://lockervision.${this.league.id}.com/api/GetUniformDetails?game_Id=${id}`
-			: getProfileUrl(this.league, query);
+			: getStatsUrl(this.league, query);
 		const response = await fetchUpstreamResponse(url);
 		if (response.headers.has("X-Feed-Error")) {
 			throw new Error("Feed container request failed");
@@ -1014,6 +1043,57 @@ export class LeagueState extends DurableObject {
 			kind, id, season, seasonType, stored, contentType, etag, expires,
 		);
 		return feed;
+	}
+
+	async getTeamStats() {
+		const kv = this.ctx.storage.kv;
+		const season = kv.get("season") ?? null;
+		const timing = kv.get("timing");
+		const league = this.league;
+		const seasonType = "Regular Season";
+		const browserTtl = PLAYER_HTTP_TTL_SECONDS * 1000;
+		// The schedule establishes the season. A stats request alone must never wake the schedule or ratings feeds.
+		const phaseKeys = Object.keys(timing?.gamesPlayed ?? {});
+		if (timing?.season !== season || !phaseKeys.some((key) => key.endsWith(`:${seasonType}`))) {
+			const payload = { league: league.id, season, seasonType, teamCount: 0, teams: {} };
+			return { payload, expires: Date.now() + browserTtl };
+		}
+		const entry = await this.#cachedFeed("teamstats", season, async (previous) => {
+			const started = Date.now();
+			const url = getStatsUrl(league, { kind: "teamstats", id: "0", season, seasonType });
+			const data = await fetchUpstream(url);
+			const payload = buildTeamStats(data, league, season);
+			const etag = await getFeedTag(JSON.stringify(payload));
+			// A live final or a season change may have arrived during the fetch.
+			const latest = kv.get("timing");
+			if (latest.season !== season || kv.get("season") !== season) {
+				throw new Error("Season changed during team stats request");
+			}
+			const now = Date.now();
+			if (previous && now - previous.expires < FEED_FALLBACK_MS) {
+				for (const [id, row] of Object.entries(previous.payload.teams)) {
+					if ((payload.teams[id]?.gp ?? 0) < row.gp) {
+						throw new Error("Team stats missing previously published games");
+					}
+				}
+			}
+			let expires = now + PLAYER_TTL_MS;
+			// Check the schedule side so teams still missing entirely also get a publication retry.
+			for (const [key, expected] of Object.entries(latest.gamesPlayed)) {
+				const [id, phase] = key.split(":");
+				const played = payload.teams[id]?.gp ?? 0;
+				if (phase !== seasonType || played >= expected) {
+					continue;
+				}
+				const refreshAt = latest.playerRefresh[key];
+				const retry = refreshAt > started
+					? refreshAt
+					: getPublicationRetry(latest, key, played, now, PLAYER_REFRESH_DELAY_MS);
+				expires = Math.min(expires, retry, now + DAY_MS);
+			}
+			return { season, expires, payload, etag };
+		});
+		return { ...entry, expires: Math.min(entry.expires, Date.now() + browserTtl) };
 	}
 
 	async getStandings() {
@@ -1465,6 +1545,45 @@ function getCell(row, headerIndex, name) {
 	return row[headerIndex.get(name)];
 }
 
+function buildTeamStats(data, league, season) {
+	const { parameters } = data;
+	if (parameters && (
+		parameters.LeagueID !== league.leagueId || parameters.Season !== season ||
+		parameters.SeasonType !== "Regular Season" || parameters.PerMode !== "PerGame" ||
+		parameters.MeasureType !== "Base" || parameters.Rank !== "N"
+	)) {
+		throw new Error("Unexpected league team stats filters");
+	}
+	const set = data.resultSets?.find((item) => item.name === "LeagueDashTeamStats");
+	if (
+		!Array.isArray(set?.headers) || !Array.isArray(set.rowSet) ||
+		!set.headers.includes("TEAM_ID") || !set.headers.includes("GP") ||
+		!TEAM_STATS.some((field) => set.headers.includes(field) && set.headers.includes(`${field}_RANK`))
+	) {
+		throw new Error("Invalid league team stats response");
+	}
+	const headerIndex = new Map(set.headers.map((name, index) => [name, index]));
+	const teams = {};
+	const rows = set.rowSet.filter((row) => getCell(row, headerIndex, "GP") !== 0);
+	for (const row of rows) {
+		const id = getCell(row, headerIndex, "TEAM_ID");
+		const gp = getCell(row, headerIndex, "GP");
+		if (!/^\d{10}$/.test(id) || teams[id] || !Number.isInteger(gp) || gp < 1) {
+			throw new Error("Invalid team stats row");
+		}
+		const values = {};
+		const ranks = {};
+		for (const field of TEAM_STATS) {
+			const value = getCell(row, headerIndex, field);
+			const rank = getCell(row, headerIndex, `${field}_RANK`);
+			values[field] = Number.isFinite(value) ? value : null;
+			ranks[field] = Number.isInteger(rank) && rank > 0 && rank <= rows.length ? rank : null;
+		}
+		teams[id] = { gp, values, ranks };
+	}
+	return { league: league.id, season, seasonType: "Regular Season", teamCount: rows.length, teams };
+}
+
 function createStandingsTeam(row, headerIndex, teamTricode) {
 	return {
 		teamId: getCell(row, headerIndex, "TeamID"),
@@ -1649,6 +1768,13 @@ async function routeRequest(req) {
 			}
 
 			return await handleFetchExcitement(req, origin, state);
+		}
+
+		if (PATH === "/teamstats") {
+			if (req.method !== "GET") {
+				return methodNotAllowed(origin);
+			}
+			return await respondWithSnapshot(req, origin, await state.getTeamStats());
 		}
 
 		if (PATH === "/standings") {
