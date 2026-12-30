@@ -95,6 +95,8 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Overview shows home and away records and the regular-season leaders in points, rebounds
     and assists per game. The next game and five recent results appear below the stats.
     During a game, the live score moves to the top, just below the team header.
+  - Team stats pair eight regular-season averages and shooting percentages with their official
+    league ranks. Longer bars mean a better rank, including for teams with fewer turnovers.
   - The standings chart tracks daily NBA conference rank or WNBA league rank. Hover or drag
     to see the date, rank and record. Past positions use winning percentage from regular-season
     results, with equal percentages sharing a rank. The latest point uses the official tiebreaker
@@ -207,6 +209,7 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 | ---------------------- | ------------------------------- | ---------------------------------------------------------------------------------------- |
 | `/schedule`            | Raw league schedule             | Shared per league and broadcast region, with a separate offline copy on the device.       |
 | `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                       |
+| `/teamstats`           | Team averages and league ranks  | One shared regular-season snapshot per league for all team pages.                         |
 | `/scoreboard`          | Live in-day scoreboard feed     | Schedule, team and game pages share a 10-second cache per league.                        |
 | `/roster/:teamId`      | Team roster                     | Used by team pages and pregame rosters for the active season.                           |
 | `/players/:teamId`     | Per-game player statistics      | Team and game pages match player IDs for the selected season phase.                      |

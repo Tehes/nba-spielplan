@@ -102,6 +102,36 @@ export function getJerseyNumberColor(code, leagueId) {
 	return primary && getColorContrast(primary, "#FFFFFF") < 3 ? "var(--neutral800)" : "var(--neutral-white)";
 }
 
+export function getTeamChartColor(code, leagueId, card, track) {
+	const colors = getTeamColors(code, leagueId);
+	if (!colors) {
+		return "var(--team-color)";
+	}
+	const [primary, alternate] = colors;
+	// Both the chart line and the bars must stand out against their backgrounds.
+	const minimumContrast = (color) => Math.min(getColorContrast(color, card), getColorContrast(color, track));
+	const primaryContrast = minimumContrast(primary);
+	if (primaryContrast >= 3) {
+		return primary;
+	}
+	const alternateContrast = minimumContrast(alternate);
+	if (alternateContrast >= 3) {
+		return alternate;
+	}
+
+	// At low contrast, a saturated team color can still stand out clearly against gray.
+	const backgrounds = [card, track].map(hexToOklab);
+	const minimumDistance = (color) => {
+		const [l, a, b] = hexToOklab(color);
+		return Math.min(...backgrounds.map(([x, y, z]) => Math.hypot(l - x, a - y, b - z)));
+	};
+	const difference = minimumDistance(alternate) - minimumDistance(primary);
+	if (Math.abs(difference) >= SIMILARITY_DEFAULTS.improvement) {
+		return difference > 0 ? alternate : primary;
+	}
+	return alternateContrast > primaryContrast ? alternate : primary;
+}
+
 export function getTeamColors(code, leagueId) {
 	return getPalette(leagueId)[code];
 }

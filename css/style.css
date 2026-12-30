@@ -2046,7 +2046,8 @@ TEAM PAGE
     flex: none;
 }
 
-.team-page .panel section:last-child {
+.team-page .panel section:last-child,
+#leaders:has(+ #season-stats.hidden) {
     margin-bottom: 0;
 }
 
@@ -2103,14 +2104,11 @@ TEAM PAGE
     height: 4px;
     margin-top: 8px;
     border-radius: var(--card-corners);
-    background: linear-gradient(to right, var(--team-color) var(--win-share), var(--progress-background) var(--win-share));
+    background: linear-gradient(to right, var(--chart-color) var(--win-share), var(--progress-background) var(--win-share));
 }
 
-#rank-history {
-    --line-color: light-dark(
-        color-mix(in srgb, var(--team-color) 85%, black),
-        color-mix(in srgb, var(--team-color) 30%, var(--neutral-white))
-    );
+#rank-history,
+#season-stats {
     font-variant-numeric: tabular-nums;
 }
 
@@ -2119,14 +2117,15 @@ TEAM PAGE
     padding: 0;
 }
 
-#rank-history .summary {
+#rank-history .summary,
+#season-stats .summary {
     display: flex;
     justify-content: space-between;
     font-size: 0.9rem;
 }
 
 #rank-history output {
-    color: color-mix(in srgb, var(--line-color) 70%, var(--text-color));
+    color: light-dark(color-mix(in srgb, var(--chart-color) 70%, var(--text-color)), var(--text-color));
     font-weight: 600;
 }
 
@@ -2161,7 +2160,7 @@ TEAM PAGE
 }
 
 #rank-history .trend {
-    stroke: var(--line-color);
+    stroke: var(--chart-color);
     stroke-width: 2.5;
     stroke-linejoin: round;
     stroke-linecap: round;
@@ -2190,7 +2189,7 @@ TEAM PAGE
     position: absolute;
     inset: 0 auto 0 var(--day);
     width: 1px;
-    background: color-mix(in srgb, var(--line-color) 40%, transparent);
+    background: color-mix(in srgb, var(--chart-color) 40%, transparent);
 }
 
 #rank-history .marker::after {
@@ -2201,7 +2200,7 @@ TEAM PAGE
     height: 10px;
     transform: translate(-50%, -50%);
     border-radius: 50%;
-    background: var(--line-color);
+    background: var(--chart-color);
     box-shadow: 0 0 0 2px var(--card-bg);
 }
 
@@ -2219,7 +2218,8 @@ TEAM PAGE
     outline-offset: 6px;
 }
 
-#leaders ul {
+#leaders ul,
+#season-stats ul {
     list-style: none;
     margin: 0;
     padding: 0;
@@ -2281,6 +2281,45 @@ TEAM PAGE
 
 #leaders .best {
     font-weight: 700;
+}
+
+#season-stats .summary {
+    flex-wrap: wrap;
+    column-gap: 8px;
+    margin-bottom: 4px;
+}
+
+#season-stats li {
+    display: grid;
+    grid-template-columns: max(6.25rem, 19%) 4.25rem 1fr 2.5rem;
+    align-items: center;
+    gap: clamp(8px, 2.5vw, 20px);
+    padding-block: 6px;
+    font-size: 0.9rem;
+}
+
+#season-stats li + li {
+    border-top: 1px solid var(--divider-color);
+}
+
+#season-stats li:last-child {
+    padding-bottom: 0;
+}
+
+#season-stats :is(b, strong) {
+    font-size: 1.2rem;
+    text-align: right;
+    white-space: nowrap;
+}
+
+#season-stats b {
+    font-weight: 500;
+}
+
+#season-stats .rank-bar {
+    height: 4px;
+    border-radius: var(--card-corners);
+    background: linear-gradient(to right, var(--chart-color) var(--rank-share, 0%), var(--progress-background) var(--rank-share, 0%));
 }
 
 .team-page #results:not(.hidden) + section {

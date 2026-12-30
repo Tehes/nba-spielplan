@@ -2,6 +2,7 @@ import {
 	applyPageMode,
 	canRefresh,
 	createScoreboardPoller,
+	getApiUrl,
 	getGameLocalDate,
 	getGameState,
 	getInitialMode,
@@ -21,7 +22,7 @@ import {
 } from "./game-shared.js";
 import { getDetailPageUrl, sharePage } from "./game-links.js";
 import { createGameCard, updateCardTeams } from "./game-card.js";
-import { getJerseyNumberColor, getTeamColorValue } from "./game-colors.js";
+import { getJerseyNumberColor, getTeamChartColor, getTeamColorValue } from "./game-colors.js";
 import { loadTeamRoster, renderRosters } from "./roster.js";
 import { setTeamLogo } from "./team-logos.js";
 import { getRankHistory, getResultsByDay } from "./team-history.js";
@@ -29,6 +30,16 @@ import { AUTO_RELOAD_ON_SW_UPDATE, USE_SERVICE_WORKER } from "./service-worker-c
 import { initServiceWorker } from "./service-worker-manager.js";
 
 const regularSeason = "Regular Season";
+const teamStats = {
+	PTS: "points",
+	REB: "rebounds",
+	AST: "assists",
+	STL: "steals",
+	BLK: "blocks",
+	TOV: "turnovers",
+	FG_PCT: "fieldGoalPercentage",
+	FG3_PCT: "threePointPercentage",
+};
 const rosterRefreshMs = 15 * 60000;
 const scoreboard = createScoreboardPoller(updateLive, () => warning.classList.remove("hidden"));
 const rosters = new Map();
@@ -38,6 +49,7 @@ let code;
 let leagueId;
 let mode;
 let season;
+let teamStatsUrl;
 let team;
 let standing;
 let rank;
@@ -55,7 +67,7 @@ let descending = true;
 let fromCache = true;
 let refreshTimer;
 let refreshing = false;
-let refreshPending = false;
+let refreshPending = null;
 
 const hero = document.querySelector("#game-hero");
 const details = document.querySelector("#game-details");
@@ -73,6 +85,7 @@ const recordValues = record.querySelectorAll("dd");
 const formLabel = record.querySelector("#form-label");
 const rankSection = document.querySelector("#rank-history");
 const plot = rankSection.querySelector(".plot");
+const playIn = plot.querySelector(".play-in");
 const rankDay = rankSection.querySelector("#rank-day");
 const rankOutput = rankSection.querySelector("output");
 const nextGame = document.querySelector("#next-game");
@@ -80,6 +93,10 @@ const recentGames = document.querySelector("#recent-games");
 const leaders = document.querySelector("#leaders");
 const leaderList = leaders.querySelector("ul");
 const leaderTemplate = document.querySelector("#template-leader");
+const statsSection = document.querySelector("#season-stats");
+const statsSummary = statsSection.querySelectorAll(".summary span");
+const statsList = statsSection.querySelector("ul");
+const statTemplate = document.querySelector("#template-team-stat");
 const results = document.querySelector("#results");
 const upcoming = document.querySelector("#upcoming");
 const phasePicker = document.querySelector("#season-type");
@@ -111,7 +128,10 @@ function applySchedule(data) {
 	const first = games[0];
 	team = first?.homeTeam.teamTricode === code ? first.homeTeam : first?.awayTeam;
 	if (season !== schedule.season) {
+		feeds.clear();
 		season = schedule.season;
+		teamStatsUrl = getApiUrl("/teamstats", leagueId, { season });
+		statsSection.classList.add("hidden");
 		standing = null;
 		live.clear();
 		rosters.clear();
@@ -125,6 +145,51 @@ function applySchedule(data) {
 	}
 	resultsByDay = getResultsByDay(schedule.games, LEAGUES[leagueId].regularSeasonPrefix);
 	renderRankHistory();
+}
+
+function hasRegularResult() {
+	return games.some((game) =>
+		game.gameId.startsWith(LEAGUES[leagueId].regularSeasonPrefix) &&
+		(game.gameStatus === 3 || live.get(game.gameId)?.gameStatus === 3)
+	);
+}
+
+function applyTeamStats(data) {
+	if (
+		data?.league !== leagueId || data.season !== season || data.seasonType !== regularSeason ||
+		!Number.isInteger(data.teamCount) || data.teamCount < 0 || !data.teams
+	) {
+		throw new Error("Invalid team stats for the active season");
+	}
+	const stats = data.teams[team.teamId];
+	if (stats && (!stats.values || !stats.ranks || !data.teamCount)) {
+		throw new Error("Invalid team stats row");
+	}
+	statsSection.classList.toggle("hidden", !stats);
+	if (!stats) {
+		return;
+	}
+	const format = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+	const decimal = new Intl.NumberFormat(getLocale(), format);
+	const percent = new Intl.NumberFormat(getLocale(), { ...format, style: "percent" });
+	statsSummary[0].textContent = t("rosterStats", { phase: regularSeason, season });
+	statsSummary[1].textContent = t("leagueRank", { league: LEAGUES[leagueId].label });
+	const rows = document.createDocumentFragment();
+	for (const [field, label] of Object.entries(teamStats)) {
+		const row = statTemplate.content.firstElementChild.cloneNode(true);
+		const value = stats.values[field];
+		const place = stats.ranks[field];
+		const formatter = field.endsWith("_PCT") ? percent : decimal;
+		row.querySelector("span").textContent = t(label);
+		row.querySelector("b").textContent = Number.isFinite(value) ? formatter.format(value) : "–";
+		const ranked = Number.isInteger(place) && place > 0 && place <= data.teamCount;
+		row.querySelector("strong").textContent = ranked ? `#${place}` : "–";
+		if (ranked) {
+			row.style.setProperty("--rank-share", `${100 * (data.teamCount - place + 1) / data.teamCount}%`);
+		}
+		rows.appendChild(row);
+	}
+	statsList.replaceChildren(rows);
 }
 
 function applyStandings(data) {
@@ -149,7 +214,7 @@ async function loadFeed(url, apply, force) {
 	if (!feed) {
 		const etag = await readSnapshot(url, (data) => {
 			apply(data);
-			if (team) {
+			if (team && url !== teamStatsUrl) {
 				renderPage();
 			}
 		});
@@ -177,7 +242,8 @@ async function refresh(force = false) {
 		return;
 	}
 	if (refreshing) {
-		refreshPending = true;
+		// A tab switch can wait for the current request without forcing a second download.
+		refreshPending ||= force;
 		return;
 	}
 	refreshing = true;
@@ -192,19 +258,29 @@ async function refresh(force = false) {
 		}
 		renderPage();
 		syncScoreboard();
+		const statsRequest = activeTab === "overview" && hasRegularResult()
+			? loadFeed(teamStatsUrl, applyTeamStats, force)
+			: null;
 		const standingsUrl = getStandingsUrl(leagueId, season);
 		const fresh = await loadFeed(standingsUrl, applyStandings, force);
 		warning.classList.toggle("hidden", fresh && !fromCache);
 		renderHeader(games.map(getTeamGame));
+		await statsRequest;
 	} finally {
 		refreshing = false;
-		if (refreshPending) {
-			refreshPending = false;
-			refresh(true);
+		if (refreshPending !== null) {
+			const pendingForce = refreshPending;
+			refreshPending = null;
+			refresh(pendingForce);
 		} else if (canRefresh()) {
 			const now = Date.now();
 			const next = games.find((game) => game.localDate > now && !getTeamGame(game).isPostponed);
-			const refreshTimes = Array.from(feeds.values(), (feed) => feed.refreshAt);
+			const refreshTimes = [];
+			for (const [url, feed] of feeds) {
+				if (url !== teamStatsUrl || activeTab === "overview") {
+					refreshTimes.push(feed.refreshAt);
+				}
+			}
 			const delay = Math.min(rosterRefreshMs, ...refreshTimes.map((time) => time - now));
 			const interval = fromCache || delay <= 0 ? 60000 : Math.max(LIVE_REFRESH_INTERVAL_MS, delay);
 			refreshTimer = setTimeout(refresh, next ? Math.min(next.localDate - now, interval) : interval);
@@ -261,6 +337,15 @@ function showMessage(key, canRetry = false) {
 	nextGame.classList.add("hidden");
 	recentGames.classList.add("hidden");
 	shareButton.disabled = true;
+}
+
+function updateChartColor() {
+	const backgrounds = [getComputedStyle(details).backgroundColor, getComputedStyle(playIn).fill];
+	const [card, track] = backgrounds.map((rgb) => {
+		const channels = rgb.match(/\d+/g).slice(0, 3);
+		return `#${channels.map((value) => Number(value).toString(16).padStart(2, "0")).join("")}`;
+	});
+	overview.style.setProperty("--chart-color", getTeamChartColor(code, leagueId, card, track));
 }
 
 function renderHeader(items) {
@@ -333,7 +418,7 @@ function renderRankHistory() {
 	const cutoff = nba ? 6 : 8;
 	rankSection.querySelector(".summary span").textContent = rankGroup;
 	plot.querySelector("svg").setAttribute("viewBox", `0 1 ${last} ${count - 1}`);
-	plot.querySelector(".play-in").classList.toggle("hidden", !nba);
+	playIn.classList.toggle("hidden", !nba);
 	plot.querySelector(".cutoffs").setAttribute("d", `M0 ${cutoff + 0.5}H${last}` + (nba ? `M0 10.5H${last}` : ""));
 	let path = `M0 ${rankHistory[0].rank}`;
 	for (let i = 1; i <= last; i++) {
@@ -532,6 +617,11 @@ async function showRoster() {
 	if (activeTab === "schedule") {
 		return;
 	}
+	if (activeTab === "overview" && !hasRegularResult()) {
+		leaders.querySelector("p").textContent = t("noPlayerStats");
+		leaderList.replaceChildren();
+		return;
+	}
 	const phase = activeTab === "overview" ? regularSeason : phasePicker.value;
 	let entry = rosters.get(phase);
 	if (!entry || Date.now() >= entry.expires) {
@@ -603,10 +693,18 @@ function switchTab() {
 	}
 	if (team) {
 		renderPage();
+		if (activeTab === "overview" && hasRegularResult() && Date.now() >= (feeds.get(teamStatsUrl)?.refreshAt ?? 0)) {
+			refresh();
+		}
 	}
 }
 
 function init() {
+	// Safari can run the module before it applies the stylesheet and its imported team palette.
+	if (document.readyState !== "complete" && !getComputedStyle(document.documentElement).getPropertyValue("--card-bg")) {
+		globalThis.addEventListener("load", init, { once: true });
+		return;
+	}
 	initServiceWorker({
 		useServiceWorker: USE_SERVICE_WORKER,
 		autoReloadOnSwUpdate: AUTO_RELOAD_ON_SW_UPDATE,
@@ -641,6 +739,8 @@ function init() {
 		showMessage("teamNotFound");
 		return;
 	}
+	updateChartColor();
+	globalThis.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", updateChartColor);
 	globalThis.history.replaceState(
 		null,
 		"",
