@@ -1,5 +1,23 @@
 import { getTeamColorValue } from "./game-colors.js";
+import { getPlayerUrl } from "./game-links.js";
 import { fetchApi, getApiUrl, getLocale, t } from "./game-shared.js";
+
+export const ROSTER_REFRESH_MS = 15 * 60000;
+export const AVERAGE_FIELDS = ["PTS", "REB", "AST"];
+let statFormatters;
+
+export function getStatFormatters() {
+	const locale = getLocale();
+	if (statFormatters?.locale !== locale) {
+		const format = { minimumFractionDigits: 1, maximumFractionDigits: 1 };
+		statFormatters = {
+			locale,
+			decimal: new Intl.NumberFormat(locale, format),
+			percent: new Intl.NumberFormat(locale, { ...format, style: "percent" }),
+		};
+	}
+	return statFormatters;
+}
 
 function getHeadCoach(coaches) {
 	if (!Array.isArray(coaches?.headers) || !Array.isArray(coaches.rowSet)) {
@@ -68,13 +86,17 @@ export function loadTeamDashboard(team, leagueId, season, seasonType) {
 	);
 }
 
+export function loadRosterData(team, leagueId, season) {
+	return fetchPlayerData(getApiUrl(`/roster/${team.teamId}`, leagueId, { season }), "CommonTeamRoster");
+}
+
 export async function loadTeamRoster(team, leagueId, season, seasonType, dashboard) {
 	const { teamId } = team;
 	if (!/^\d{10}$/.test(teamId)) {
 		return { team, players: [] };
 	}
 	const [roster, stats] = await Promise.all([
-		fetchPlayerData(getApiUrl(`/roster/${teamId}`, leagueId, { season }), "CommonTeamRoster"),
+		loadRosterData(team, leagueId, season),
 		dashboard ?? loadTeamDashboard(team, leagueId, season, seasonType),
 	]);
 	const byId = new Map(stats?.rows.map((row) => [String(row.PLAYER_ID), row]));
@@ -83,19 +105,36 @@ export async function loadTeamRoster(team, leagueId, season, seasonType, dashboa
 	return { team, players, headCoach: getHeadCoach(roster?.coaches), failed: !roster || !stats };
 }
 
-export function createPlayerRow(displayName, fullName) {
+export function loadPortrait(id, leagueId, jersey, size, onLoad) {
+	if (!/^[1-9]\d*$/.test(id)) {
+		return;
+	}
+	const portrait = new Image();
+	portrait.alt = "";
+	portrait.referrerPolicy = "no-referrer";
+	portrait.onload = () => {
+		jersey.replaceWith(portrait);
+		onLoad?.();
+	};
+	portrait.src = `https://cdn.${leagueId}.com/headshots/${leagueId}/latest/${size}/${id}.png`;
+}
+
+export function createPlayerRow(displayName, fullName, url) {
 	const playerTemplate = document.getElementById("template-player");
 	const row = playerTemplate.content.firstElementChild.cloneNode(true);
 	const name = row.querySelector(".player-name");
 	name.textContent = displayName;
+	if (url) {
+		name.href = url;
+	}
 	if (fullName) {
 		name.title = fullName;
 	}
 	return row;
 }
 
-function createRosterRow(player, columns, decimal) {
-	const row = createPlayerRow(player.PLAYER.trim().replace(/^(\S)\S*\s+/u, "$1. "), player.PLAYER);
+function createRosterRow(player, columns, decimal, url) {
+	const row = createPlayerRow(player.PLAYER.trim().replace(/^(\S)\S*\s+/u, "$1. "), player.PLAYER, url);
 	const number = String(player.NUM ?? "").trim();
 	if (number) {
 		const badge = document.createElement("span");
@@ -118,10 +157,10 @@ function createRosterRow(player, columns, decimal) {
 	return row;
 }
 
-export function renderRosters(teamsEl, rosters, season, seasonType, leagueId) {
+export function renderRosters(teamsEl, rosters, season, seasonType, leagueId, mode) {
 	const documentEl = teamsEl.ownerDocument;
 	const template = documentEl.getElementById("template-roster");
-	const decimal = new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+	const { decimal } = getStatFormatters();
 	const phase = seasonType === "Pre Season" ? "Preseason" : seasonType;
 	teamsEl.replaceChildren();
 	rosters.forEach(({ team, players, headCoach }) => {
@@ -153,7 +192,8 @@ export function renderRosters(teamsEl, rosters, season, seasonType, leagueId) {
 
 		const body = section.querySelector("tbody");
 		for (const player of players) {
-			body.appendChild(createRosterRow(player, columns, decimal));
+			const url = getPlayerUrl(player.PLAYER_ID, team.teamTricode, leagueId, mode, seasonType);
+			body.appendChild(createRosterRow(player, columns, decimal, url));
 		}
 	});
 }

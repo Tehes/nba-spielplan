@@ -1,5 +1,6 @@
 import { getTeamColorValue } from "./game-colors.js";
 import { formatMinutes, getGameLocalDate, getLocale, t, translateElements } from "./game-shared.js";
+import { getPlayerUrl } from "./game-links.js";
 import { createPlayerRow } from "./roster.js";
 
 export function createGameRenderer(gameOverlayEl, leagueId) {
@@ -17,14 +18,20 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 	const renderedPlays = new Map();
 	let lastMadeShotsOnly;
 
-	function renderBoxscore(game) {
+	function renderBoxscore(game, mode) {
 		if (!game || game.gameId !== gameOverlayEl.dataset.gameId) {
 			return;
 		}
 
 		teamsEl.replaceChildren();
-		renderBoxscoreTeam(game.awayTeam, game.gameStatus === 2);
-		renderBoxscoreTeam(game.homeTeam, game.gameStatus === 2);
+		const phase = game.gameId[2] === "4" ? "Playoffs" : "Regular Season";
+		for (const team of [game.awayTeam, game.homeTeam]) {
+			const playerRow = (player) => {
+				const url = getPlayerUrl(player.personId, team.teamTricode, leagueId, mode, phase);
+				return createPlayerRow(player.nameI || player.name || "", player.name, url);
+			};
+			renderBoxscoreTeam(team, game.gameStatus === 2, playerRow);
+		}
 	}
 
 	function renderPlay(item, action, previous) {
@@ -258,7 +265,7 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 		table.appendChild(tbody);
 	}
 
-	function renderBoxscoreTeam(team, isLive) {
+	function renderBoxscoreTeam(team, isLive, playerRow) {
 		const section = boxscoreTemplate.content.firstElementChild.cloneNode(true);
 		translateElements(section);
 		section.style.setProperty("--team-color", getTeamColorValue(team.teamTricode, leagueId));
@@ -283,9 +290,9 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 
 		const legend = section.querySelector(".on-court-legend");
 		legend.classList.toggle("hidden", !isLive);
-		legend.before(createPlayersTable("starters", starters, isLive));
+		legend.before(createPlayersTable("starters", starters, isLive, playerRow));
 		if (bench.length) {
-			legend.before(createPlayersTable("bench", bench, isLive));
+			legend.before(createPlayersTable("bench", bench, isLive, playerRow));
 		}
 
 		const injuriesBody = section.querySelector(".injuries tbody");
@@ -293,7 +300,7 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 			injuriesBody.closest(".players-wrapper").remove();
 		} else {
 			for (const player of injured) {
-				const row = createPlayerRow(player.nameI || player.name || "");
+				const row = playerRow(player);
 				row.insertCell().textContent = player.notPlayingDescription?.trim() || "–";
 				injuriesBody.appendChild(row);
 			}
@@ -302,7 +309,7 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 		teamsEl.appendChild(section);
 	}
 
-	function createPlayersTable(group, players, isLive) {
+	function createPlayersTable(group, players, isLive, playerRow) {
 		const wrapper = tableTemplate.content.firstElementChild.cloneNode(true);
 		const table = wrapper.querySelector("table");
 		table.classList.add(group);
@@ -310,7 +317,7 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 		const tbody = table.tBodies[0];
 		players.forEach((p) => {
 			const s = p.statistics || {};
-			const tr = createPlayerRow(p.nameI || p.name || "");
+			const tr = playerRow(p);
 			const playerCell = tr.querySelector(".player-cell");
 			if (p.starter === "1") {
 				const posSpan = document.createElement("span");

@@ -111,6 +111,17 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     between Regular Season and Playoffs.
   - Share a specific tab with `#overview`, `#schedule` or `#roster`.
 
+- **Player pages**
+  - Select a player in a roster, a box score or the team leaders to open their profile.
+    The link keeps the team context, so stats after a trade stay separate for each team.
+  - View points, rebounds and assists per game, shooting percentages, double-doubles,
+    triple-doubles and the team's record in games the player appeared in.
+  - The bars show ranks within the team. The highest value ranks first, including for
+    turnovers and fouls. Switch to Playoffs once the team has playoff games on the schedule.
+  - Before the team's first regular-season result, the profile pairs the current roster
+    with the previous season's stats for the same team, when available.
+  - Open the team from the header or follow its next game or live score.
+
 - **Game details**
   - Open when clicking a game card.
   - Before tip-off, the team comparison shows per-game averages for the current phase of the season.
@@ -150,7 +161,7 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
   - Share links open the selected tab. The player tab switches from `#roster` to `#boxscore` at
     tip-off. Either link opens the view available for the game, while `#overview` and `#playbyplay`
     always open their respective tabs.
-  - All three pages check the scoreboard every 10 seconds from tip-off while visible and online.
+  - All four pages check the scoreboard every 10 seconds from tip-off while visible and online.
     Slow box score or play-by-play requests leave the score and clock free to update.
     A confirmed result stops live polling and triggers a refresh of the shared offline schedule.
   - In the 48 hours before a confirmed NBA tip-off, Overview shows estimated win probabilities
@@ -191,8 +202,8 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
 - **Privacy-first**
   - No ads or advertising trackers.
   - Uses lightweight Umami analytics loaded from `cloud.umami.is`.
-  - Only the team overview requests player portraits. It loads them for the team leaders
-    directly from `cdn.nba.com` or `cdn.wnba.com` without sending a referrer.
+  - Team leaders and player profiles load portraits directly from `cdn.nba.com` or `cdn.wnba.com`
+    without sending a referrer.
 
 ---
 
@@ -211,9 +222,9 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 | `/schedule`            | Raw league schedule             | Shared per league and broadcast region, with a separate offline copy on the device.       |
 | `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                       |
 | `/teamstats`           | Team averages and league ranks  | Team pages and pregame comparisons share one regular-season snapshot per league.          |
-| `/scoreboard`          | Live in-day scoreboard feed     | Schedule, team and game pages share a 10-second cache per league.                        |
-| `/roster/:teamId`      | Team roster                     | Used by team pages and pregame rosters for the active season.                           |
-| `/players/:teamId`     | Per-game player statistics      | Team and game pages match player IDs for the selected season phase.                      |
+| `/scoreboard`          | Live in-day scoreboard feed     | All four pages share a 10-second cache per league.                                       |
+| `/roster/:teamId`      | Team roster                     | Player profiles, team pages and pregame rosters use the active season.                  |
+| `/players/:teamId`     | Per-game player statistics      | Team, game and player pages match player IDs for the selected season phase.              |
 | `/odds`                | Estimated win probabilities     | NBA only. All games share one normalized FanDuel feed for 15 minutes.                     |
 | `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                      |
 | `/fetch-excitement`    | Game ratings                    | POST returns stored scores and computes missing ratings from final play-by-play.         |
@@ -268,7 +279,7 @@ The browser favicon and app icon use separate SVGs in `icons/`. Export both PNGs
 | `192x192.png`  | 192×192  | Apple touch icon on iPhone and iPad, PWA | `any` (default)  |
 | `512x512.png`  | 512×512  | Home screens and app launchers           | `any maskable`   |
 
-Use the same icon links in `index.html`, `game.html` and `team.html`.
+Use the same icon links in `index.html`, `game.html`, `team.html` and `player.html`.
 
 ```html
 <link rel="apple-touch-icon" href="icons/192x192.png" />
@@ -277,7 +288,7 @@ Use the same icon links in `index.html`, `game.html` and `team.html`.
 
 ### Service Worker
 
-- `js/app.js`, `js/game.js` and `js/team.js` call `initServiceWorker()` with the shared settings from
+- All four pages call `initServiceWorker()` with the shared settings from
   `js/service-worker-config.js`. Keep `USE_SERVICE_WORKER` and `AUTO_RELOAD_ON_SW_UPDATE` set to `true`.
 - Keep `js/service-worker-manager.js` byte-identical to the
   [Starting Template](https://github.com/Tehes/startingTemplate). It registers `service-worker.js`

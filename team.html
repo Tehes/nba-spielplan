@@ -90,7 +90,7 @@
 			</div>
 
 			<div id="overview-panel" class="panel is-active">
-				<section id="team-record">
+				<section id="stat-bars">
 					<h3 data-i18n="record">Bilanz</h3>
 					<dl>
 						<div>
@@ -175,18 +175,20 @@
 	</footer>
 	<template id="template-leader">
 		<li>
-			<svg class="jersey" viewBox="0 0 42 46">
-				<path fill="var(--team-color)" d="M14 1Q21 11 28 1L36 4Q35 15 41 18L40 43Q21 47 2 43L1 18Q7 15 6 4Z"/>
-				<path fill="var(--team-alternate)" d="M10 2.5L14 1Q21 11 28 1L32 2.5Q21 18 10 2.5Z
-					M1 18Q7 15 6 4L8 3.25Q10 16 1 21ZM41 18Q35 15 36 4L34 3.25Q32 16 41 21ZM2 38Q21 42 40 38V40Q21 44 2 40Z"/>
-				<text x="21" y="33" text-anchor="middle"></text>
-			</svg>
-			<div class="player"><strong></strong>&nbsp;<span class="lower"></span></div>
-			<div class="averages">
-				<span><b></b> PTS</span>
-				<span><b></b> REB</span>
-				<span><b></b> AST</span>
-			</div>
+			<a>
+				<svg class="jersey" viewBox="0 0 42 46">
+					<path fill="var(--team-color)" d="M14 1Q21 11 28 1L36 4Q35 15 41 18L40 43Q21 47 2 43L1 18Q7 15 6 4Z"/>
+					<path fill="var(--team-alternate)" d="M10 2.5L14 1Q21 11 28 1L32 2.5Q21 18 10 2.5Z
+						M1 18Q7 15 6 4L8 3.25Q10 16 1 21ZM41 18Q35 15 36 4L34 3.25Q32 16 41 21ZM2 38Q21 42 40 38V40Q21 44 2 40Z"/>
+					<text x="21" y="33" text-anchor="middle"></text>
+				</svg>
+				<div class="player"><strong></strong>&nbsp;<span class="lower"></span></div>
+				<div class="averages">
+					<span><b></b> PTS</span>
+					<span><b></b> REB</span>
+					<span><b></b> AST</span>
+				</div>
+			</a>
 		</li>
 	</template>
 	<template id="template-team-stat">
@@ -231,7 +233,7 @@
 		<tr>
 			<td>
 				<div class="player-cell">
-					<span class="player-name"></span>
+					<a class="player-name"></a>
 				</div>
 			</td>
 		</tr>

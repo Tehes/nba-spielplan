@@ -4,6 +4,18 @@ export function getDetailPageUrl(page, id, league, mode) {
 	return url.href;
 }
 
+export function getPlayerUrl(id, team, league, mode, phase) {
+	if (!/^[1-9]\d*$/.test(id) || !/^[A-Z]{3}$/.test(team)) {
+		return "";
+	}
+	const url = new URL(getDetailPageUrl("player", id, league, mode));
+	url.searchParams.set("team", team);
+	if (phase === "Playoffs") {
+		url.searchParams.set("phase", "playoffs");
+	}
+	return url.href;
+}
+
 function escapeCalendarText(text) {
 	return text.replace(/\\/g, "\\\\").replace(/\r\n|\r|\n/g, "\\n").replace(/[,;]/g, "\\$&");
 }

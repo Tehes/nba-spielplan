@@ -658,14 +658,14 @@ function renderActiveTab(currentGame, updatedFeed) {
 	} else if (showRosters) {
 		if (!rosters?.teams) {
 			teamsEl.textContent = t("noRoster");
-		} else if (rosters.language !== MODES[mode].language) {
-			renderRosters(teamsEl, rosters.teams, activeSeason, rosters.seasonType, leagueId);
-			rosters.language = MODES[mode].language;
+		} else if (rosters.mode !== mode) {
+			renderRosters(teamsEl, rosters.teams, activeSeason, rosters.seasonType, leagueId, mode);
+			rosters.mode = mode;
 		}
 	} else if (activeTab === "boxscore") {
 		rosters = null;
 		if (boxscore) {
-			renderer.renderBoxscore(boxscore);
+			renderer.renderBoxscore(boxscore, mode);
 		} else {
 			teamsEl.textContent = t("noBoxscore");
 		}
