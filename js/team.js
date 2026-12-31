@@ -484,6 +484,7 @@ function renderGameRow(item, featured = false) {
 	} else if (isPostponed) {
 		status.textContent = t("postponed");
 	} else if (isLive) {
+		date.remove();
 		card.querySelector(".date").classList.add("live");
 		status.textContent = getLiveLabel(current);
 	} else if (game.localDate && !["TBA", "TBD"].includes(game.gameStatusText) && current.gameStatus === 1) {
