@@ -12,13 +12,17 @@ function getHeadCoach(coaches) {
 	return typeof name === "string" ? name.trim() : "";
 }
 
-function getTeamAverages(overall) {
+function getDashboardAverages(overall) {
 	const row = overall?.rowSet?.[0];
 	if (!row || !Array.isArray(overall.headers)) {
 		return null;
 	}
 	const stats = Object.fromEntries(overall.headers.map((field, index) => [field, row[index]]));
-	if (!Number.isFinite(stats.GP) || stats.GP <= 0 || !Number.isFinite(stats.FGM)) {
+	return getTeamAverages(stats, stats.GP);
+}
+
+export function getTeamAverages(stats, gamesPlayed) {
+	if (!Number.isFinite(gamesPlayed) || gamesPlayed <= 0 || !Number.isFinite(stats?.FGM)) {
 		return null;
 	}
 	const averages = {
@@ -46,7 +50,7 @@ async function fetchPlayerData(url, name) {
 		return {
 			rows,
 			coaches: data.resultSets.find((set) => set.name === "Coaches"),
-			averages: getTeamAverages(data.resultSets.find((set) => set.name === "TeamOverall")),
+			averages: getDashboardAverages(data.resultSets.find((set) => set.name === "TeamOverall")),
 		};
 	} catch (error) {
 		console.warn(`Could not load ${name}:`, error);

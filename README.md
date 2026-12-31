@@ -210,7 +210,7 @@ The schedule endpoint accepts `?region=de`, `?region=us`, or `?region=none` for 
 | ---------------------- | ------------------------------- | ---------------------------------------------------------------------------------------- |
 | `/schedule`            | Raw league schedule             | Shared per league and broadcast region, with a separate offline copy on the device.       |
 | `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                       |
-| `/teamstats`           | Team averages and league ranks  | One shared regular-season snapshot per league for all team pages.                         |
+| `/teamstats`           | Team averages and league ranks  | Team pages and pregame comparisons share one regular-season snapshot per league.          |
 | `/scoreboard`          | Live in-day scoreboard feed     | Schedule, team and game pages share a 10-second cache per league.                        |
 | `/roster/:teamId`      | Team roster                     | Used by team pages and pregame rosters for the active season.                           |
 | `/players/:teamId`     | Per-game player statistics      | Team and game pages match player IDs for the selected season phase.                      |

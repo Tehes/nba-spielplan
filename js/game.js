@@ -26,7 +26,7 @@ import {
 	writeSnapshot,
 } from "./game-shared.js";
 import { isFinalPlayByPlay } from "./excitement.js";
-import { loadTeamDashboard, loadTeamRoster, renderRosters } from "./roster.js";
+import { getTeamAverages, loadTeamDashboard, loadTeamRoster, renderRosters } from "./roster.js";
 import { createGameRenderer } from "./game-renderer.js";
 import { downloadGameCalendar, getDetailPageUrl, sharePage } from "./game-links.js";
 import { getMatchupColors, getTeamColorValue, isLeagueTeam } from "./game-colors.js";
@@ -189,7 +189,61 @@ async function loadSchedule() {
 	}
 }
 
-async function loadPregameStats() {
+function renderPregameStats(request) {
+	if (pregameStats !== request || !game) {
+		return;
+	}
+	const { current } = getCurrentGameState();
+	if (activeTab === "overview" && current.gameStatus === 1) {
+		renderActiveTab(current);
+	}
+}
+
+async function loadSeasonAverages() {
+	const season = activeSeason;
+	const url = getApiUrl("/teamstats", leagueId, { season });
+	const request = { ...pregameStats, seasonType: "Regular Season", expires: Infinity };
+	pregameStats = request;
+
+	function apply(data) {
+		if (pregameStats !== request || !game) {
+			return false;
+		}
+		if (
+			data?.league !== leagueId || data.season !== season || data.seasonType !== request.seasonType || !data.teams
+		) {
+			throw new Error("Invalid team stats for the active season");
+		}
+		const [away, home] = [game.awayTeam, game.homeTeam].map((team) => {
+			const row = data.teams[team.teamId];
+			return getTeamAverages(row?.values, row?.gp);
+		});
+		request.averages = away && home ? { away, home } : null;
+	}
+
+	if (request.etag === undefined) {
+		request.etag = await readSnapshot(url, apply);
+		if (request.averages) {
+			renderPregameStats(request);
+		}
+	}
+	if (pregameStats !== request || scheduleFromCache || !canRefresh()) {
+		request.expires = 0;
+		return;
+	}
+	try {
+		const result = await refreshSnapshot(url, request.etag, apply);
+		request.etag = result.etag;
+		request.expires = Math.max(result.refreshAt, Date.now() + REFRESH_INTERVAL_MS);
+	} catch (error) {
+		console.warn("Team stats could not be refreshed:", error);
+		request.expires = Date.now() + REFRESH_INTERVAL_MS;
+		request.averages ??= null;
+	}
+	renderPregameStats(request);
+}
+
+async function loadPregameDashboards() {
 	const seasonType = gameId[2] === "1" ? "Pre Season" : gameId[2] === "4" ? "Playoffs" : "Regular Season";
 	const dashboards = [game.awayTeam, game.homeTeam].map((team) =>
 		loadTeamDashboard(team, leagueId, activeSeason, seasonType)
@@ -198,26 +252,22 @@ async function loadPregameStats() {
 	pregameStats = request;
 	rosters = null;
 	const [away, home] = await Promise.all(dashboards);
-	if (pregameStats !== request || !game) {
-		return;
-	}
 	request.expires = Date.now() + (away && home ? PREGAME_STATS_REFRESH_MS : REFRESH_INTERVAL_MS);
 	request.averages = away?.averages && home?.averages ? { away: away.averages, home: home.averages } : null;
-	const { current } = getCurrentGameState();
-	if (activeTab === "overview" && current.gameStatus === 1) {
-		renderActiveTab(current);
-	}
+	renderPregameStats(request);
 }
 
 async function loadRosters() {
-	const { seasonType, dashboards } = pregameStats;
-	const request = { seasonType, teams: null };
+	const { seasonType = "Regular Season", dashboards } = pregameStats ?? {};
+	const request = { seasonType, teams: null, expires: Infinity };
 	rosters = request;
 	request.teams = await Promise.all(
 		[game.awayTeam, game.homeTeam].map((team, index) =>
-			loadTeamRoster(team, leagueId, activeSeason, seasonType, dashboards[index])
+			loadTeamRoster(team, leagueId, activeSeason, seasonType, dashboards?.[index])
 		),
 	);
+	request.expires = Date.now() +
+		(request.teams.some((team) => team.failed) ? REFRESH_INTERVAL_MS : PREGAME_STATS_REFRESH_MS);
 	if (rosters !== request || !game || activeTab !== "roster") {
 		return;
 	}
@@ -576,11 +626,16 @@ function renderActiveTab(currentGame, updatedFeed) {
 	}
 	const data = showPlays ? playByPlay : boxscore;
 	const showRosters = activeTab === "roster";
-	if (pregame && !showPlays && !scheduleFromCache && canRefresh()) {
-		if (!pregameStats || Date.now() >= pregameStats.expires) {
-			loadPregameStats();
+	if (pregame && !showPlays) {
+		const regularSeason = gameId.startsWith(LEAGUES[leagueId].regularSeasonPrefix);
+		const online = !scheduleFromCache && canRefresh();
+		const needsStats = !pregameStats || (online && Date.now() >= pregameStats.expires);
+		if (regularSeason && !showRosters && needsStats) {
+			loadSeasonAverages();
+		} else if (!regularSeason && online && needsStats) {
+			loadPregameDashboards();
 		}
-		if (showRosters && !rosters) {
+		if (online && showRosters && (!rosters || Date.now() >= rosters.expires)) {
 			loadRosters();
 		}
 	}
@@ -786,7 +841,9 @@ function switchTab() {
 		league: leagueId,
 	});
 	if (activeTab === "roster" && canRefresh() && !scheduleFromCache && rosters?.teams?.some((team) => team.failed)) {
-		pregameStats = null;
+		if (pregameStats?.dashboards) {
+			pregameStats = null;
+		}
 		rosters = null;
 	}
 	const state = getCurrentGameState();
