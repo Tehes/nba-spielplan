@@ -4,6 +4,28 @@ The Cloudflare Worker at https://nba-spielplan.tehes.workers.dev runs
 [worker.js](worker.js). The API requires an allowed Origin, including for
 `GET /health`. CORS controls browser access, not caller authentication.
 
+## Endpoints
+
+League-specific routes accept `?league=nba` (default) or `?league=wnba`.
+Use GET unless the table specifies POST.
+
+| Endpoint | Purpose | Notes |
+| --- | --- | --- |
+| `/schedule` | League schedule | Use `region=de`, `region=us` or `region=none` for the broadcast mode. |
+| `/standings` | Normalized standings | Uses the active season's official feed and includes NBA divisions. |
+| `/teamstats` | Team averages and league ranks | Team pages and pregame comparisons share one regular-season snapshot per league. |
+| `/scoreboard` | Live in-day scoreboard feed | All four pages share a 10-second cache per league. |
+| `/roster/:teamId` | Team roster | Requires `season` in NBA (`YYYY-YY`) or WNBA (`YYYY`) format. |
+| `/players/:teamId` | Per-game player statistics | Requires `season`. Optional `seasonType` defaults to `Regular Season`. |
+| `/uniforms/:gameId` | Uniforms for Hoops Replay | LockerVision uniform editions and colors for both teams. |
+| `/odds` | Estimated win probabilities | NBA only. All games share one normalized FanDuel feed for 15 minutes. |
+| `/top-excitement` | Top excitement-rated games | Returns the current season's cached highlight list. |
+| `/fetch-excitement` | Game ratings | POST returns stored scores and computes missing ratings from final play-by-play. |
+| `/playoffbracket` | Official playoff bracket JSON | Both leagues return `available: false` until the active season's feed exists. |
+| `/istbracket` | NBA Cup (IST) bracket JSON | NBA only. Returns `available: false` until the active season's feed exists. |
+| `/boxscore/:id` | Per-game boxscore | Live box scores are cached for 10 seconds and final box scores for 24 hours. |
+| `/playbyplay/:id` | Per-game play-by-play | Live plays are cached for 10 seconds. Game details and ratings share final plays for 24 hours. |
+
 ## Feed requests
 
 One `FeedContainer` Durable Object starts the private [Deno service](container.js)

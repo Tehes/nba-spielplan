@@ -9,6 +9,14 @@ broadcast region. You can also link directly to the
 [WNBA schedule](https://nba-spielplan.de/?league=wnba) or the
 [English schedule with US broadcasters](https://nba-spielplan.de/?mode=en-us).
 
+![NBA schedule with game ratings, final scores and Western Conference standings](docs/screenshots/schedule.jpg)
+
+<p align="center">
+  <a href="docs/screenshots/team.jpg"><img src="docs/screenshots/team.jpg" width="32%" alt="Denver Nuggets record and standings history"></a>
+  <a href="docs/screenshots/player.jpg"><img src="docs/screenshots/player.jpg" width="33%" alt="Nikola Jokić’s season averages and ranks among Nuggets players"></a>
+  <a href="docs/screenshots/game.jpg"><img src="docs/screenshots/game.jpg" width="31%" alt="76ers vs. Suns with the excitement rating and quarter-by-quarter scores"></a>
+</p>
+
 ## Feature Tour
 
 ### Schedule and filters
@@ -141,26 +149,7 @@ Score updates run independently of box scores and play-by-play. A confirmed fina
 schedule refresh. The Worker can calculate missing ratings on demand or fill in up to 15 in
 the background while the container is already running.
 
-League-specific routes accept `?league=nba` (default) or `?league=wnba`.
-
-| Endpoint               | Purpose                         | Notes                                                                                          |
-| ---------------------- | ------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `/schedule`            | League schedule                 | Use `region=de`, `region=us` or `region=none` for the broadcast mode.                          |
-| `/standings`           | Normalized standings            | Uses the active season's official feed and includes NBA divisions.                             |
-| `/teamstats`           | Team averages and league ranks  | Team pages and pregame comparisons share one regular-season snapshot per league.               |
-| `/scoreboard`          | Live in-day scoreboard feed     | All four pages share a 10-second cache per league.                                             |
-| `/roster/:teamId`      | Team roster                     | Requires `season` in NBA (`YYYY-YY`) or WNBA (`YYYY`) format.                                  |
-| `/players/:teamId`     | Per-game player statistics      | Requires `season`. Optional `seasonType` defaults to `Regular Season`.                         |
-| `/uniforms/:gameId`    | Uniforms for Hoops Replay       | LockerVision uniform editions and colors for both teams.                                       |
-| `/odds`                | Estimated win probabilities     | NBA only. All games share one normalized FanDuel feed for 15 minutes.                          |
-| `/top-excitement`      | Top excitement-rated games      | Returns the current season's cached highlight list.                                            |
-| `/fetch-excitement`    | Game ratings                    | POST returns stored scores and computes missing ratings from final play-by-play.               |
-| `/playoffbracket`      | Official playoff bracket JSON   | Both leagues return `available: false` until the active season's feed exists.                    |
-| `/istbracket`          | NBA Cup (IST) bracket JSON      | NBA only. Returns `available: false` until the active season's feed exists.                    |
-| `/boxscore/:id`        | Per-game boxscore               | Live box scores are cached for 10 seconds and final box scores for 24 hours.                   |
-| `/playbyplay/:id`      | Per-game play-by-play           | Live plays are cached for 10 seconds. Game details and ratings share final plays for 24 hours. |
-
-See the [API documentation](api/README.md) for feed sources, caching and rating calculations.
+See the [API documentation](api/README.md#endpoints) for endpoints, caching and rating calculations.
 The [frontend development notes](docs/development.md) cover app icons and service worker updates.
 
 ## License and usage
