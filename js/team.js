@@ -314,12 +314,11 @@ function updateLive(scores) {
 	}
 	if (finished || !scoreboard.running) {
 		renderPage();
-	} else if (activeTab !== "roster") {
+	} else {
 		const items = games.map(getTeamGame);
 		const liveGame = items.find((item) => item.isLive);
-		const section = activeTab === "overview" ? nextGame : upcoming;
-		const card = section.querySelector(".date.live")?.closest(".card");
-		if (liveGame && card?.dataset.gameId === liveGame.game.gameId) {
+		const card = nextGame.querySelector(".date.live")?.closest(".card");
+		if (liveGame && !nextGame.classList.contains("hidden") && card?.dataset.gameId === liveGame.game.gameId) {
 			updateCardTeams(card, liveGame.game, liveGame, leagueId, true);
 			card.querySelector(".game-status").textContent = getLiveLabel(liveGame.current);
 		} else {
@@ -503,21 +502,28 @@ function renderGameRow(item, featured = false) {
 
 function renderGames(items) {
 	const finished = items.filter((item) => item.isFinal).reverse();
-	const remaining = items.filter((item) => !item.isFinal);
-	if (activeTab === "overview") {
-		const next = remaining.find((item) => item.isLive) ?? remaining.find((item) => !item.isPostponed);
-		if (next?.isLive) {
+	const liveGame = items.find((item) => item.isLive);
+	const remaining = items.filter((item) => !item.isFinal && !item.isLive);
+	nextGame.classList.toggle("hidden", activeTab !== "overview" && !liveGame);
+	if (liveGame || activeTab === "overview") {
+		const next = liveGame ?? remaining.find((item) => !item.isPostponed);
+		if (liveGame) {
 			details.before(nextGame);
 		} else {
 			details.after(nextGame);
 		}
-		nextGame.querySelector("h3").textContent = next?.isLive ? "Live" : t("nextGame");
+		nextGame.querySelector("h3").textContent = liveGame ? "Live" : t("nextGame");
 		nextGame.querySelector("div").replaceChildren(next ? renderGameRow(next, true) : t("noMoreScheduledGames"));
+	}
+	if (activeTab === "overview") {
 		const recent = finished.slice(0, 5);
 		recentGames.querySelector("h3").textContent = recent.length === 1
 			? t("lastGame")
 			: t("lastGames", { count: recent.length });
 		recentGames.querySelector("div").replaceChildren(...recent.map((item) => renderGameRow(item)));
+		return;
+	}
+	if (activeTab === "roster") {
 		return;
 	}
 	results.classList.toggle("hidden", !finished.length);
@@ -672,11 +678,8 @@ function renderPage() {
 	tabs.forEach((tab) => tab.disabled = false);
 	const items = games.map(getTeamGame);
 	renderHeader(items);
-	nextGame.classList.toggle("hidden", activeTab !== "overview");
 	recentGames.classList.toggle("hidden", activeTab !== "overview" || !items.some((item) => item.isFinal));
-	if (activeTab !== "roster") {
-		renderGames(items);
-	}
+	renderGames(items);
 	showRoster();
 }
 
