@@ -91,7 +91,7 @@ const scheduleLink = document.querySelector("#schedule-link");
 const modePicker = document.querySelector("#mode-picker");
 const madeShotsCheckbox = document.querySelector("#playbyplay-panel input");
 const tabs = document.querySelectorAll("#game-details .tab");
-const boxscoreTab = document.querySelector("[data-target=boxscore-panel]");
+const playersTab = document.querySelector("[data-target=boxscore]");
 const periodsHeading = document.querySelector("#periods-heading");
 const periodsEl = document.querySelector("#periods");
 const statsHeading = document.querySelector("#team-stats-heading");
@@ -218,7 +218,7 @@ async function loadRosters() {
 			loadTeamRoster(team, leagueId, activeSeason, seasonType, dashboards[index])
 		),
 	);
-	if (rosters !== request || !game || activeTab !== "boxscore") {
+	if (rosters !== request || !game || activeTab !== "roster") {
 		return;
 	}
 	const { current } = getCurrentGameState();
@@ -575,7 +575,7 @@ function renderActiveTab(currentGame, updatedFeed) {
 		return;
 	}
 	const data = showPlays ? playByPlay : boxscore;
-	const showRosters = pregame && activeTab === "boxscore";
+	const showRosters = activeTab === "roster";
 	if (pregame && !showPlays && !scheduleFromCache && canRefresh()) {
 		if (!pregameStats || Date.now() >= pregameStats.expires) {
 			loadPregameStats();
@@ -672,8 +672,10 @@ function renderGame() {
 	detailsEl.dataset.gameId = gameId;
 	detailsEl.dataset.awayTeam = game.awayTeam.teamTricode;
 	detailsEl.dataset.homeTeam = game.homeTeam.teamTricode;
-	boxscoreTab.dataset.i18n = status === 1 ? "rosters" : "boxscore";
-	boxscoreTab.textContent = t(boxscoreTab.dataset.i18n);
+	playersTab.dataset.target = status === 1 ? "roster" : "boxscore";
+	playersTab.dataset.i18n = status === 1 ? "rosters" : "boxscore";
+	playersTab.textContent = t(playersTab.dataset.i18n);
+	syncTab();
 	renderActiveTab(currentGame);
 	renderer.renderPreviousMatchups(game, scheduleGames);
 	renderRating();
@@ -745,40 +747,53 @@ function applyMode() {
 	}
 }
 
-function switchTab() {
+function syncTab() {
 	const hash = globalThis.location.hash.slice(1);
-	if (hash && !["overview", "boxscore", "playbyplay"].includes(hash)) {
-		return;
+	let target = hash || "overview";
+	if (!["overview", "roster", "boxscore", "playbyplay"].includes(target)) {
+		target = activeTab || "overview";
 	}
-	const target = hash || "overview";
-	tabs.forEach((tab) => {
-		tab.classList.toggle("is-active", tab.dataset.target === `${target}-panel`);
-	});
-	detailsEl.querySelectorAll(".panel").forEach((panel) => {
-		panel.classList.toggle("is-active", panel.id === `${target}-panel`);
-	});
-	if (activeTab === target) {
-		return;
+	if (target === "roster" || target === "boxscore") {
+		target = playersTab.dataset.target;
 	}
-	if (activeTab !== null) {
-		globalThis.umami?.track("Game", {
-			action: "tabChange",
-			tab: target,
-			league: leagueId,
-		});
+	if (hash && target !== hash) {
+		globalThis.history.replaceState(null, "", `#${target}`);
+	}
+	if (target === activeTab) {
+		return;
 	}
 	activeTab = target;
-	if (target === "boxscore" && canRefresh() && !scheduleFromCache && rosters?.teams?.some((team) => team.failed)) {
+	for (const tab of tabs) {
+		const active = tab.dataset.target === target;
+		tab.classList.toggle("is-active", active);
+		const panel = tab === playersTab ? "players" : tab.dataset.target;
+		document.getElementById(`${panel}-panel`).classList.toggle("is-active", active);
+	}
+}
+
+function switchTab() {
+	if (!game) {
+		return;
+	}
+	const previousTab = activeTab;
+	syncTab();
+	if (previousTab === activeTab) {
+		return;
+	}
+	globalThis.umami?.track("Game", {
+		action: "tabChange",
+		tab: activeTab,
+		league: leagueId,
+	});
+	if (activeTab === "roster" && canRefresh() && !scheduleFromCache && rosters?.teams?.some((team) => team.failed)) {
 		pregameStats = null;
 		rosters = null;
 	}
-	if (game) {
-		const state = getCurrentGameState();
-		if (target === "playbyplay" && state.isFinal && !isFinalPlayByPlay(playByPlay?.game)) {
-			loadGameStats();
-		}
-		renderActiveTab(state.current);
+	const state = getCurrentGameState();
+	if (activeTab === "playbyplay" && state.isFinal && !isFinalPlayByPlay(playByPlay?.game)) {
+		loadGameStats();
 	}
+	renderActiveTab(state.current);
 }
 
 function init() {
@@ -804,11 +819,9 @@ function init() {
 	}
 	renderer = createGameRenderer(detailsEl, leagueId);
 	applyMode();
-	switchTab();
 	tabs.forEach((tab) => {
 		tab.addEventListener("click", () => {
-			const hash = tab.dataset.target.replace("-panel", "");
-			globalThis.history.replaceState(null, "", `#${hash}`);
+			globalThis.history.replaceState(null, "", `#${tab.dataset.target}`);
 			switchTab();
 		});
 	});
@@ -832,7 +845,7 @@ function init() {
 		}
 	});
 	shareButton.addEventListener("click", () => {
-		sharePage(getDetailPageUrl("game", gameId, leagueId, mode), getGameTitle());
+		sharePage(globalThis.location.href, getGameTitle());
 	});
 	calendarButton.addEventListener("click", () => {
 		if (!hasScheduledTipoff()) {

@@ -79,17 +79,27 @@ export async function loadTeamRoster(team, leagueId, season, seasonType, dashboa
 	return { team, players, headCoach: getHeadCoach(roster?.coaches), failed: !roster || !stats };
 }
 
-function createRosterRow(player, columns, decimal) {
-	const playerTemplate = document.getElementById("template-roster-player");
+export function createPlayerRow(displayName, fullName) {
+	const playerTemplate = document.getElementById("template-player");
 	const row = playerTemplate.content.firstElementChild.cloneNode(true);
 	const name = row.querySelector(".player-name");
-	name.textContent = player.PLAYER.trim().replace(/^(\S)\S*\s+/u, "$1. ");
-	name.title = player.PLAYER;
+	name.textContent = displayName;
+	if (fullName) {
+		name.title = fullName;
+	}
+	return row;
+}
+
+function createRosterRow(player, columns, decimal) {
+	const row = createPlayerRow(player.PLAYER.trim().replace(/^(\S)\S*\s+/u, "$1. "), player.PLAYER);
 	const number = String(player.NUM ?? "").trim();
 	if (number) {
-		row.querySelector(".player-number").textContent = `#${number}`;
+		const badge = document.createElement("span");
+		badge.className = "player-number";
+		badge.textContent = `#${number}`;
+		row.querySelector(".player-cell").appendChild(badge);
 	}
-	row.cells[1].textContent = player.POSITION || "–";
+	row.insertCell().textContent = player.POSITION || "–";
 	for (const column of columns) {
 		const value = player.stats?.[column];
 		const cell = row.insertCell();

@@ -1,5 +1,6 @@
 import { getTeamColorValue } from "./game-colors.js";
 import { formatMinutes, getGameLocalDate, getLocale, t, translateElements } from "./game-shared.js";
+import { createPlayerRow } from "./roster.js";
 
 export function createGameRenderer(gameOverlayEl, leagueId) {
 	const documentEl = gameOverlayEl.ownerDocument;
@@ -11,7 +12,8 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 	const checkboxPlayByPlayMadeShots = gameOverlayEl.querySelector("#playbyplay-panel input");
 	const playsEl = gameOverlayEl.querySelector("#playbyplay");
 	const playTemplate = documentEl.getElementById("template-play-by-play");
-	const playerTemplate = documentEl.getElementById("template-boxscore-player");
+	const boxscoreTemplate = documentEl.getElementById("template-boxscore");
+	const tableTemplate = documentEl.getElementById("template-boxscore-table");
 	const renderedPlays = new Map();
 	let lastMadeShotsOnly;
 
@@ -257,8 +259,7 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 	}
 
 	function renderBoxscoreTeam(team, isLive) {
-		const template = documentEl.querySelector("#template-boxscore");
-		const section = template.content.firstElementChild.cloneNode(true);
+		const section = boxscoreTemplate.content.firstElementChild.cloneNode(true);
 		translateElements(section);
 		section.style.setProperty("--team-color", getTeamColorValue(team.teamTricode, leagueId));
 
@@ -280,23 +281,19 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 			.filter((p) => p.starter !== "1")
 			.sort((a, b) => a.order - b.order);
 
-		const startersBody = section.querySelector(".starters tbody");
-		const benchBody = section.querySelector(".bench tbody");
-		const injuriesBody = section.querySelector(".injuries tbody");
-		section.querySelector(".on-court-legend").classList.toggle("hidden", !isLive);
-
-		fillPlayersTable(startersBody, starters, isLive);
-		fillPlayersTable(benchBody, bench, isLive);
-
-		if (!bench.length) {
-			benchBody.closest(".players-wrapper").remove();
+		const legend = section.querySelector(".on-court-legend");
+		legend.classList.toggle("hidden", !isLive);
+		legend.before(createPlayersTable("starters", starters, isLive));
+		if (bench.length) {
+			legend.before(createPlayersTable("bench", bench, isLive));
 		}
 
+		const injuriesBody = section.querySelector(".injuries tbody");
 		if (!injured.length) {
 			injuriesBody.closest(".players-wrapper").remove();
 		} else {
 			for (const player of injured) {
-				const row = createBoxscorePlayerRow(player);
+				const row = createPlayerRow(player.nameI || player.name || "");
 				row.insertCell().textContent = player.notPlayingDescription?.trim() || "–";
 				injuriesBody.appendChild(row);
 			}
@@ -305,16 +302,15 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 		teamsEl.appendChild(section);
 	}
 
-	function createBoxscorePlayerRow(player) {
-		const row = playerTemplate.content.firstElementChild.cloneNode(true);
-		row.querySelector(".player-name").textContent = player.nameI || player.name || "";
-		return row;
-	}
-
-	function fillPlayersTable(tbody, players, isLive) {
+	function createPlayersTable(group, players, isLive) {
+		const wrapper = tableTemplate.content.firstElementChild.cloneNode(true);
+		const table = wrapper.querySelector("table");
+		table.classList.add(group);
+		table.querySelector("th").textContent = t(group);
+		const tbody = table.tBodies[0];
 		players.forEach((p) => {
 			const s = p.statistics || {};
-			const tr = createBoxscorePlayerRow(p);
+			const tr = createPlayerRow(p.nameI || p.name || "");
 			const playerCell = tr.querySelector(".player-cell");
 			if (p.starter === "1") {
 				const posSpan = document.createElement("span");
@@ -328,62 +324,25 @@ export function createGameRenderer(gameOverlayEl, leagueId) {
 				indicator.title = t("onCourt");
 				playerCell.appendChild(indicator);
 			}
-			const minTd = document.createElement("td");
-			minTd.textContent = formatMinutes(s.minutes || s.minutesCalculated);
-			tr.appendChild(minTd);
-
-			const ptsTd = document.createElement("td");
-			ptsTd.textContent = s.points ?? "";
-			tr.appendChild(ptsTd);
-
-			const rebTd = document.createElement("td");
-			rebTd.textContent = s.reboundsTotal ?? "";
-			tr.appendChild(rebTd);
-
-			const astTd = document.createElement("td");
-			astTd.textContent = s.assists ?? "";
-			tr.appendChild(astTd);
-
-			const stlTd = document.createElement("td");
-			stlTd.textContent = s.steals ?? "";
-			tr.appendChild(stlTd);
-
-			const blkTd = document.createElement("td");
-			blkTd.textContent = s.blocks ?? "";
-			tr.appendChild(blkTd);
-
-			const tovTd = document.createElement("td");
-			tovTd.textContent = s.turnovers ?? "";
-			tr.appendChild(tovTd);
-
-			const pfTd = document.createElement("td");
-			pfTd.textContent = s.foulsPersonal ?? "";
-			tr.appendChild(pfTd);
-
-			const fgTd = document.createElement("td");
-			const fgMade = s.fieldGoalsMade ?? 0;
-			const fgAtt = s.fieldGoalsAttempted ?? 0;
-			fgTd.textContent = fgAtt ? `${fgMade}-${fgAtt}` : "";
-			tr.appendChild(fgTd);
-
-			const tpTd = document.createElement("td");
-			const tpm = s.threePointersMade ?? 0;
-			const tpa = s.threePointersAttempted ?? 0;
-			tpTd.textContent = tpa ? `${tpm}-${tpa}` : "";
-			tr.appendChild(tpTd);
-
-			const ftTd = document.createElement("td");
-			const ftm = s.freeThrowsMade ?? 0;
-			const fta = s.freeThrowsAttempted ?? 0;
-			ftTd.textContent = fta ? `${ftm}-${fta}` : "";
-			tr.appendChild(ftTd);
-
-			const pmlTd = document.createElement("td");
-			pmlTd.textContent = s.plusMinusPoints ?? "";
-			tr.appendChild(pmlTd);
-
+			tr.insertCell().textContent = formatMinutes(s.minutes || s.minutesCalculated);
+			for (
+				const value of [s.points, s.reboundsTotal, s.assists, s.steals, s.blocks, s.turnovers, s.foulsPersonal]
+			) {
+				tr.insertCell().textContent = value ?? "";
+			}
+			for (
+				const [made, attempts] of [
+					[s.fieldGoalsMade, s.fieldGoalsAttempted],
+					[s.threePointersMade, s.threePointersAttempted],
+					[s.freeThrowsMade, s.freeThrowsAttempted],
+				]
+			) {
+				tr.insertCell().textContent = attempts ? `${made ?? 0}-${attempts}` : "";
+			}
+			tr.insertCell().textContent = s.plusMinusPoints ?? "";
 			tbody.appendChild(tr);
 		});
+		return wrapper;
 	}
 
 	function renderPreviousMatchups(currentGame, scheduleGames) {

@@ -109,13 +109,13 @@
         </div>
         <section id="game-details" class="game-details is-loading">
 			<div class="tabs">
-				<button type="button" class="tab is-active" data-target="overview-panel" data-i18n="overview" disabled>
+				<button type="button" class="tab is-active" data-target="overview" data-i18n="overview" disabled>
 					Übersicht
 				</button>
-				<button type="button" class="tab" data-target="boxscore-panel" data-i18n="boxscore" disabled>
+				<button type="button" class="tab" data-target="boxscore" data-i18n="boxscore" disabled>
 					Boxscore
 				</button>
-				<button type="button" class="tab" data-target="playbyplay-panel" data-i18n="playByPlay" disabled>
+				<button type="button" class="tab" data-target="playbyplay" data-i18n="playByPlay" disabled>
 					Play by Play
 				</button>
 			</div>
@@ -198,7 +198,7 @@
 					</div>
 				</div>
 			</div>
-			<div id="boxscore-panel" class="panel">
+			<div id="players-panel" class="panel">
 				<div id="teams"></div>
 			</div>
 		<div id="playbyplay-panel" class="panel">
@@ -253,66 +253,44 @@
 			</div>
 		</section>
 	</template>
-	<template id="template-roster-player">
+	<template id="template-player">
 		<tr>
 			<td>
 				<div class="player-cell">
 					<span class="player-name"></span>
-					<span class="player-number"></span>
 				</div>
 			</td>
-			<td></td>
 		</tr>
+	</template>
+	<template id="template-boxscore-table">
+		<div class="players-wrapper">
+			<table class="players-table">
+				<thead>
+					<tr>
+						<th></th>
+						<th>MIN</th>
+						<th>PTS</th>
+						<th>REB</th>
+						<th>AST</th>
+						<th>STL</th>
+						<th>BLK</th>
+						<th>TOV</th>
+						<th>PF</th>
+						<th>FG</th>
+						<th>3P</th>
+						<th>FT</th>
+						<th>+/-</th>
+					</tr>
+				</thead>
+				<tbody></tbody>
+			</table>
+		</div>
 	</template>
 	<template id="template-boxscore">
 		<section class="team">
 			<h3 class="team-title">
 				<span class="team-name"></span>
 			</h3>
-			<div class="players-wrapper">
-				<table class="players-table starters">
-					<thead>
-						<tr>
-							<th data-i18n="starters">Starter</th>
-							<th>MIN</th>
-							<th>PTS</th>
-							<th>REB</th>
-							<th>AST</th>
-							<th>STL</th>
-							<th>BLK</th>
-							<th>TOV</th>
-							<th>PF</th>
-							<th>FG</th>
-							<th>3P</th>
-							<th>FT</th>
-							<th>+/-</th>
-						</tr>
-					</thead>
-					<tbody></tbody>
-				</table>
-			</div>
-			<div class="players-wrapper">
-				<table class="players-table bench">
-					<thead>
-						<tr>
-							<th data-i18n="bench">Bank</th>
-							<th>MIN</th>
-							<th>PTS</th>
-							<th>REB</th>
-							<th>AST</th>
-							<th>STL</th>
-							<th>BLK</th>
-							<th>TOV</th>
-							<th>PF</th>
-							<th>FG</th>
-							<th>3P</th>
-							<th>FT</th>
-							<th>+/-</th>
-						</tr>
-					</thead>
-					<tbody></tbody>
-				</table>
-			</div>
 			<p class="on-court-legend hidden" data-i18n="onCourt">Auf dem Platz</p>
 			<div class="players-wrapper">
 				<table class="players-table injuries">
@@ -326,15 +304,6 @@
 				</table>
 			</div>
 		</section>
-	</template>
-	<template id="template-boxscore-player">
-		<tr>
-			<td>
-				<div class="player-cell">
-					<span class="player-name"></span>
-				</div>
-			</td>
-		</tr>
 	</template>
 	<template id="template-broadcast-provider">
 		<span class="broadcast-provider">

@@ -147,8 +147,9 @@ The app defaults to the NBA, but users can switch to the WNBA in the top menu. D
     `nba` or `wnba`; `mode` uses the same `de`, `en-us`, and `en` values as the schedule.
   - The team-colored header shows the matchup, local tip-off, venue, broadcasts, and live or final
     score. Scores are always visible here, independently of the schedule's spoiler preference.
-  - Overview, Boxscore, and Play-by-Play use the game rendering module. `#overview`, `#boxscore`,
-    and `#playbyplay` can select a tab directly. Before tip-off, `#boxscore` opens Rosters.
+  - Share links open the selected tab. The player tab switches from `#roster` to `#boxscore` at
+    tip-off. Either link opens the view available for the game, while `#overview` and `#playbyplay`
+    always open their respective tabs.
   - All three pages check the scoreboard every 10 seconds from tip-off while visible and online.
     Slow box score or play-by-play requests leave the score and clock free to update.
     A confirmed result stops live polling and triggers a refresh of the shared offline schedule.
