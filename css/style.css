@@ -1680,7 +1680,7 @@ PLAYER TABLES
     overflow-y: hidden;
 }
 
-.game-page .players-wrapper+.players-wrapper {
+.game-page .players-wrapper ~ .players-wrapper {
     margin-top: 20px;
 }
 
@@ -1768,8 +1768,7 @@ PLAYER TABLES
 }
 
 .game-page .game-details .on-court-legend {
-    margin: 16px 0 0;
-    padding-top: 12px;
+    margin: 10px 0 0;
     font-size: 0.9rem;
 }
 
