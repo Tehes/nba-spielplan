@@ -4,7 +4,7 @@
     /* NBA */
     --ATL: #E03A3E;
     --ATL-alternate: #000000;
-    --ATL-accent: #FFC72C;
+    --ATL-accent: #FDB927;
     --BKN: #000000;
     --BKN-alternate: #777D84;
     --BKN-accent: #FFFFFF;
@@ -34,13 +34,13 @@
     --GSW-accent: #FFFFFF;
     --HOU: #CE0E2D;
     --HOU-alternate: #000000;
-    --HOU-accent: #FFCD00;
+    --HOU-accent: #FFD520;
     --IND: #0C2340;
     --IND-alternate: #FDBB30;
     --IND-accent: #9EA2A2;
     --LAC: #12173F;
     --LAC-alternate: #C8102E;
-    --LAC-accent: #418FDE;
+    --LAC-accent: #4891CE;
     --LAL: #542C81;
     --LAL-alternate: #FAB624;
     --LAL-accent: #0B1A23;
@@ -67,13 +67,13 @@
     --OKC-accent: #F9B82F;
     --ORL: #0050B5;
     --ORL-alternate: #061922;
-    --ORL-accent: #9EA2A2;
+    --ORL-accent: #C4CED4;
     --PHI: #1D428A;
     --PHI-alternate: #C8102E;
     --PHI-accent: #C4CED4;
     --PHX: #E46025;
     --PHX-alternate: #1D1160;
-    --PHX-accent: #C7C9C7;
+    --PHX-accent: #BFC0C2;
     --POR: #CF0A2C;
     --POR-alternate: #000000;
     --POR-accent: #FFFFFF;
@@ -88,7 +88,7 @@
     --TOR-accent: #B9975B;
     --UTA: #4E008E;
     --UTA-alternate: #79A3DC;
-    --UTA-accent: #010101;
+    --UTA-accent: #000000;
     --WAS: #002B5C;
     --WAS-alternate: #E21936;
     --WAS-accent: #C4CDD3;
@@ -114,7 +114,7 @@
     --wnba-IND-accent: #FAD412;
     --wnba-LAS: #552583;
     --wnba-LAS-alternate: #FDB927;
-    --wnba-LAS-accent: #00B398;
+    --wnba-LAS-accent: #00A997;
     --wnba-LVA: #000000;
     --wnba-LVA-alternate: #A7A8AA;
     --wnba-LVA-accent: #FFFFFF;
@@ -123,10 +123,10 @@
     --wnba-MIN-accent: #6CC32E;
     --wnba-NYL: #87D5B5;
     --wnba-NYL-alternate: #100F0D;
-    --wnba-NYL-accent: #C07D59;
+    --wnba-NYL-accent: #C47C5A;
     --wnba-PDX: #010101;
     --wnba-PDX-alternate: #C8102E;
-    --wnba-PDX-accent: #BBDDE6;
+    --wnba-PDX-accent: #CEE5EB;
     --wnba-PHX: #FA4B0A;
     --wnba-PHX-alternate: #3C286E;
     --wnba-PHX-accent: #FFFFFF;
@@ -135,7 +135,7 @@
     --wnba-SEA-accent: #78BE20;
     --wnba-TOR: #441E36;
     --wnba-TOR-alternate: #B8CCEA;
-    --wnba-TOR-accent: #010101;
+    --wnba-TOR-accent: #000000;
     --wnba-WAS: #002B5C;
     --wnba-WAS-alternate: #C4CED4;
     --wnba-WAS-accent: #E03A3E;
